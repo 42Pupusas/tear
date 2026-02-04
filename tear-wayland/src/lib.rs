@@ -6,3 +6,5 @@
 pub mod buffer;
 pub mod pointer;
 pub mod surface;
+
+pub use surface::{DockEdge, Layer, LayerSurfaceConfig};
