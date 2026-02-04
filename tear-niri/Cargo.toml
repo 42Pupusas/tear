@@ -1,5 +1,5 @@
 [package]
-name = "tear-hyprland"
+name = "tear-niri"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -9,7 +9,6 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-hyprland = "0.4.0-beta.3"
-serde.workspace = true
-tokio = { version = "1", features = ["sync", "rt"] }
-thiserror.workspace = true
+serde = { workspace = true }
+serde_json = "1.0"
+thiserror = { workspace = true }

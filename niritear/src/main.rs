@@ -1,4 +1,4 @@
-//! Hyprtear - A Wayland dock for Hyprland
+//! Niritear - A Wayland dock for Niri
 //!
 //! Main entry point for the dock application.
 
@@ -13,7 +13,7 @@ fn main() {
     // Load configuration
     let config = load_config();
 
-    println!("Starting hyprtear dock...");
+    println!("Starting niritear dock...");
     println!("Position: {:?}", config.dock.position);
     println!("Height: {}px", config.dock.height);
     println!("Background: {}", config.dock.style.background);
@@ -32,9 +32,9 @@ fn run_dock(config: Config) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Load configuration from default location or use defaults.
 fn load_config() -> Config {
-    // Try to load from ~/.config/hyprtear/config.toml
+    // Try to load from ~/.config/niritear/config.toml
     let config_path = dirs::config_dir().map(|mut p| {
-        p.push("hyprtear");
+        p.push("niritear");
         p.push("config.toml");
         p
     });

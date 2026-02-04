@@ -1,7 +1,8 @@
 //! Main dock application logic.
 
 use calloop::{timer::Timer, EventLoop, LoopHandle, RegistrationToken};
-use hyprtear::layout::{calculate_layout, find_icon_at_point, IconPosition};
+use niritear::layout::{calculate_hybrid_layout, find_icon_at_point, IconPosition, IconType, Window};
+use std::sync::{Arc, Mutex};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
@@ -64,9 +65,47 @@ pub struct DockApp {
     animation_timer: Option<RegistrationToken>,
     current_anim_height: u32,
     animating_to_visible: bool,
+    active_windows: Arc<Mutex<Vec<Window>>>,
 }
 
 impl DockApp {
+    /// Run Niri IPC listener in background thread.
+    fn run_niri_ipc(
+        windows: Arc<Mutex<Vec<Window>>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tear_niri::ipc::EventStream;
+        use tear_niri::NiriEvent;
+
+        let mut stream = EventStream::connect()?;
+        println!("✓ Connected to Niri IPC");
+
+        for event in stream.events() {
+            let event = event?;
+            let mut windows_lock = windows.lock().unwrap();
+
+            match event {
+                NiriEvent::WindowsChanged { windows: new_windows } => {
+                    *windows_lock = new_windows.iter().map(Window::from_niri).collect();
+                }
+                NiriEvent::WindowOpenedOrChanged { window } => {
+                    // Update or add window
+                    if let Some(existing) = windows_lock.iter_mut().find(|w| w.address == window.id.to_string()) {
+                        *existing = Window::from_niri(&window);
+                    } else {
+                        windows_lock.push(Window::from_niri(&window));
+                    }
+                }
+                NiriEvent::WindowClosed { id } => {
+                    windows_lock.retain(|w| w.address != id.to_string());
+                }
+                _ => {}
+            }
+        }
+
+        Ok(())
+    }
+
+
     /// Create a new dock application and run it.
     pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         // Create calloop event loop
@@ -86,6 +125,18 @@ impl DockApp {
 
         let height = config.dock.height;
         let auto_hide = config.dock.auto_hide;
+
+        // Create shared window list
+        let active_windows = Arc::new(Mutex::new(Vec::new()));
+
+        // Start Niri IPC listener
+        let windows = Arc::clone(&active_windows);
+        std::thread::spawn(move || {
+            if let Err(e) = Self::run_niri_ipc(windows) {
+                eprintln!("Niri IPC error: {e}");
+            }
+        });
+        println!("✓ Niri IPC listener started");
 
         let mut app = Self {
             config,
@@ -114,6 +165,7 @@ impl DockApp {
             animation_timer: None,
             current_anim_height: if auto_hide { 1 } else { height },
             animating_to_visible: false,
+            active_windows,
         };
 
         // Create trigger surface (thin strip at bottom edge)
@@ -123,7 +175,7 @@ impl DockApp {
                 &qh,
                 trigger_surf,
                 Layer::Top, // Higher layer so it's always accessible
-                Some("hyprtear-trigger"),
+                Some("niritear-trigger"),
                 None,
             );
 
@@ -143,7 +195,7 @@ impl DockApp {
             &qh,
             surface,
             Layer::Top,
-            Some("hyprtear"),
+            Some("niritear"),
             None,
         );
 
@@ -245,15 +297,27 @@ impl DockApp {
         let hovered = self.hovered_icon;
         let hover_brightness = self.config.dock.style.hover_brightness;
 
-        for icon in &icon_positions {
-            let mut color = generate_icon_color(icon.index);
+        for (idx, icon) in icon_positions.iter().enumerate() {
+            let mut color = match icon.icon_type {
+                IconType::Pinned => generate_icon_color(icon.index),
+                IconType::Active => generate_active_window_color(icon.index),
+            };
 
             // Apply hover effect
-            if hovered == Some(icon.index) {
+            if hovered == Some(idx) {
                 color = apply_brightness(color, hover_brightness);
             }
 
             draw_rect(canvas, self.width, icon.x, icon.y, icon.width, icon.height, color);
+
+            // Add indicator for active/focused windows
+            if icon.icon_type == IconType::Active {
+                // Draw a small dot at the bottom to indicate it's an active window
+                let dot_size = 4;
+                let dot_x = icon.x + (icon.width - dot_size) / 2;
+                let dot_y = icon.y + icon.height - dot_size - 2;
+                draw_rect(canvas, self.width, dot_x, dot_y, dot_size, dot_size, 0xFF_FF_FF_FF);
+            }
         }
 
         // Attach buffer to surface
@@ -308,16 +372,37 @@ impl DockApp {
     }
 
     /// Handle a click on an icon.
-    fn handle_icon_click(&self, index: usize) {
-        if let Some(app) = self.config.dock.pinned.apps.get(index) {
-            println!("Launching: {} ({})", app.name, app.command);
+    fn handle_icon_click(&self, icon_index: usize) {
+        if let Some(icon) = self.icon_positions.get(icon_index) {
+            match icon.icon_type {
+                IconType::Pinned => {
+                    // Launch pinned application detached from dock
+                    if let Some(app) = self.config.dock.pinned.apps.get(icon.index) {
+                        println!("Launching: {} ({})", app.name, app.command);
 
-            if let Err(e) = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(&app.command)
-                .spawn()
-            {
-                eprintln!("Failed to launch {}: {e}", app.command);
+                        // Use setsid to create a new session and detach from dock
+                        if let Err(e) = std::process::Command::new("sh")
+                            .arg("-c")
+                            .arg(&format!("setsid -f {}", app.command))
+                            .spawn()
+                        {
+                            eprintln!("Failed to launch {}: {e}", app.command);
+                        }
+                    }
+                }
+                IconType::Active => {
+                    // Focus active window via Niri
+                    if let Some(address) = &icon.window_address {
+                        println!("Focusing window: {}", icon.label);
+
+                        if let Err(e) = std::process::Command::new("niri")
+                            .args(["msg", "action", "focus-window", "--id", address])
+                            .spawn()
+                        {
+                            eprintln!("Failed to focus window: {e}");
+                        }
+                    }
+                }
             }
         }
     }
@@ -401,7 +486,16 @@ impl DockApp {
 
             if self.animating_to_visible {
                 self.dock_visible = true;
-                self.icon_positions = calculate_layout(&self.config, self.width, self.height);
+
+                // Recalculate layout with active windows
+                let active_windows: Vec<_> = self.active_windows.lock().unwrap().clone();
+                self.icon_positions = calculate_hybrid_layout(
+                    &self.config,
+                    self.width,
+                    self.height,
+                    &active_windows,
+                );
+
                 self.configured = true; // Trigger a draw
                 println!("✓ Dock fully shown");
             } else {
@@ -464,10 +558,10 @@ fn draw_rect(
     }
 }
 
-/// Generate a distinct color for each icon based on its index.
+/// Generate a distinct color for each pinned icon based on its index.
 #[must_use]
 const fn generate_icon_color(index: usize) -> u32 {
-    // Predefined colors for first few icons (ARGB format)
+    // Predefined colors for pinned apps (ARGB format)
     const COLORS: &[u32] = &[
         0xFF_5E_81_AC, // Blue
         0xFF_A3_BE_8C, // Green
@@ -478,6 +572,22 @@ const fn generate_icon_color(index: usize) -> u32 {
     ];
 
     // Use predefined colors, cycling if needed
+    COLORS[index % COLORS.len()]
+}
+
+/// Generate a distinct color for each active window based on its index.
+#[must_use]
+const fn generate_active_window_color(index: usize) -> u32 {
+    // Softer colors for active windows (ARGB format)
+    const COLORS: &[u32] = &[
+        0xFF_7F_A1_C3, // Soft Blue
+        0xFF_B3_CE_AC, // Soft Green
+        0xFF_F5_DB_AB, // Soft Yellow
+        0xFF_E0_A7_90, // Soft Orange
+        0xFF_C4_AE_BD, // Soft Purple
+        0xFF_A8_D0_E0, // Soft Cyan
+    ];
+
     COLORS[index % COLORS.len()]
 }
 
@@ -605,11 +715,21 @@ impl LayerShellHandler for DockApp {
             if self.dock_visible {
                 self.configured = true;
 
-                // Recalculate icon layout
-                self.icon_positions = calculate_layout(&self.config, self.width, self.height);
+                // Recalculate icon layout with active windows
+                let active_windows: Vec<_> = self.active_windows.lock().unwrap().clone();
+                self.icon_positions = calculate_hybrid_layout(
+                    &self.config,
+                    self.width,
+                    self.height,
+                    &active_windows,
+                );
 
                 println!("✓ Configured: {}x{}", self.width, self.height);
-                println!("  {} icons positioned", self.icon_positions.len());
+                println!("  {} icons positioned ({} pinned, {} active)",
+                    self.icon_positions.len(),
+                    self.config.dock.pinned.apps.len(),
+                    active_windows.len()
+                );
             }
         }
     }

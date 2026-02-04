@@ -1,9 +1,9 @@
 [workspace]
 members = [
-    "hyprtear",
+    "niritear",
     "tear-config",
     "tear-wayland",
-    "tear-hyprland",
+    "tear-niri",
 ]
 resolver = "2"
 

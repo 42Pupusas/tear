@@ -1,5 +1,5 @@
 [package]
-name = "hyprtear"
+name = "niritear"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 tear-config = { path = "../tear-config" }
 tear-wayland = { path = "../tear-wayland" }
-tear-hyprland = { path = "../tear-hyprland" }
+tear-niri = { path = "../tear-niri" }
 smithay-client-toolkit = "0.19"
 wayland-client = "0.31"
 calloop.workspace = true
@@ -19,5 +19,5 @@ memmap2.workspace = true
 dirs = "5.0"
 
 [[bin]]
-name = "hyprtear"
+name = "niritear"
 path = "src/main.rs"
