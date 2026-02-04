@@ -167,7 +167,7 @@ impl DockApp {
 
         // Create icon cache
         let icon_size = config.dock.style.icon_size;
-        let icon_cache = IconCache::new(icon_size, "hicolor", 50);
+        let icon_cache = IconCache::new(icon_size, "hicolor", 20);
 
         // Create shared window list
         let active_windows = Arc::new(Mutex::new(Vec::new()));

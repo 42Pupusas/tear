@@ -5,6 +5,7 @@ use image::imageops::FilterType;
 use lru::LruCache;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Errors that can occur during icon loading.
@@ -22,7 +23,7 @@ pub enum IconError {
 
 /// Icon cache with LRU eviction strategy.
 pub struct IconCache {
-    cache: LruCache<String, Vec<u8>>,
+    cache: LruCache<String, Arc<Vec<u8>>>,
     failed_icons: std::collections::HashSet<String>,  // Track failed lookups to avoid spam
     icon_size: u32,
     theme: String,
@@ -49,11 +50,11 @@ impl IconCache {
     /// Load an icon by name, returning RGBA pixel data.
     ///
     /// Returns `None` if the icon cannot be found or loaded.
-    /// The returned data is a Vec<u8> with length icon_size * icon_size * 4 (RGBA).
-    pub fn load_icon(&mut self, name: &str) -> Option<Vec<u8>> {
+    /// The returned data is an Arc<Vec<u8>> with length icon_size * icon_size * 4 (RGBA).
+    pub fn load_icon(&mut self, name: &str) -> Option<Arc<Vec<u8>>> {
         // Check cache first
         if let Some(cached) = self.cache.get(name) {
-            return Some(cached.clone());
+            return Some(Arc::clone(cached));
         }
 
         // Check if we've already failed to load this icon
@@ -64,9 +65,10 @@ impl IconCache {
         // Try to find and load the icon
         match self.find_and_load_icon(name) {
             Ok(data) => {
-                // Cache the result
-                self.cache.put(name.to_string(), data.clone());
-                Some(data)
+                // Cache the result wrapped in Arc
+                let arc_data = Arc::new(data);
+                self.cache.put(name.to_string(), Arc::clone(&arc_data));
+                Some(arc_data)
             }
             Err(e) => {
                 // Log error only once per icon
@@ -224,8 +226,11 @@ impl IconCache {
         // Read SVG file
         let svg_data = std::fs::read(path)?;
 
-        // Parse SVG
-        let opts = usvg::Options::default();
+        // Parse SVG with minimal font database to reduce memory
+        let mut opts = usvg::Options::default();
+        opts.fontdb_mut().set_serif_family("sans-serif");
+        opts.fontdb_mut().set_sans_serif_family("sans-serif");
+
         let tree = usvg::Tree::from_data(&svg_data, &opts)
             .map_err(|e| IconError::Image(image::ImageError::Decoding(
                 image::error::DecodingError::new(
