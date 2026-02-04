@@ -8,4 +8,5 @@ pub mod pointer;
 pub mod surface;
 
 pub use buffer::{parse_hex_color, BufferError, ShmBuffer};
+pub use pointer::{MouseButton, PointerEvent, PointerState};
 pub use surface::{DockEdge, Layer, LayerSurfaceConfig};
