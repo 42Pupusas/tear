@@ -18,6 +18,13 @@ calloop.workspace = true
 memmap2.workspace = true
 dirs = "5.0"
 
+# Icon rendering
+image = "0.25"
+freedesktop-icons = "0.2"
+lru = "0.12"
+thiserror.workspace = true
+resvg = "0.44"  # SVG rendering support
+
 [[bin]]
 name = "niritear"
 path = "src/main.rs"

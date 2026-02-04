@@ -1,6 +1,7 @@
 //! Main dock application logic.
 
 use calloop::{timer::Timer, EventLoop, LoopHandle, RegistrationToken};
+use niritear::icons::IconCache;
 use niritear::layout::{calculate_hybrid_layout, find_icon_at_point, IconPosition, IconType, Window};
 use std::sync::{Arc, Mutex};
 use smithay_client_toolkit::{
@@ -68,6 +69,7 @@ pub struct DockApp {
     active_windows: Arc<Mutex<Vec<Window>>>,
     last_window_ids: Vec<String>,
     refresh_timer: Option<RegistrationToken>,
+    icon_cache: IconCache,
 }
 
 impl DockApp {
@@ -148,6 +150,10 @@ impl DockApp {
         let height = config.dock.height;
         let auto_hide = config.dock.auto_hide;
 
+        // Create icon cache
+        let icon_size = config.dock.style.icon_size;
+        let icon_cache = IconCache::new(icon_size, "hicolor", 50);
+
         // Create shared window list
         let active_windows = Arc::new(Mutex::new(Vec::new()));
 
@@ -190,6 +196,7 @@ impl DockApp {
             active_windows,
             last_window_ids: Vec::new(),
             refresh_timer: None,
+            icon_cache,
         };
 
         // Create trigger surface (thin strip at bottom edge)
@@ -306,6 +313,38 @@ impl DockApp {
         }
     }
 
+    /// Get the icon name for a given icon position.
+    ///
+    /// For pinned apps, uses the icon field from config.
+    /// For active windows, normalizes the app_id/class to a likely icon name.
+    fn get_icon_name(&self, icon: &IconPosition) -> Option<String> {
+        match icon.icon_type {
+            IconType::Pinned => {
+                // Get icon name from config
+                self.config.dock.pinned.apps
+                    .get(icon.index)
+                    .and_then(|app| app.icon.clone())
+            }
+            IconType::Active => {
+                // For active windows, normalize the app_id to an icon name
+                // e.g., "org.gnome.Nautilus" → "nautilus"
+                let app_id = &icon.label;
+                if app_id.is_empty() {
+                    return None;
+                }
+
+                // Try extracting base name from reverse domain notation
+                let icon_name = if app_id.contains('.') {
+                    app_id.split('.').last().unwrap_or(app_id)
+                } else {
+                    app_id
+                };
+
+                Some(icon_name.to_lowercase())
+            }
+        }
+    }
+
     /// Draw the dock.
     fn draw(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         if self.width == 0 || self.height == 0 {
@@ -314,6 +353,12 @@ impl DockApp {
 
         let layer_surface = self.layer_surface.as_ref().ok_or("No layer surface")?;
         let surface = layer_surface.wl_surface();
+
+        // Pre-load all icon names before borrowing pool mutably
+        let icon_names: Vec<Option<String>> = self.icon_positions
+            .iter()
+            .map(|icon| self.get_icon_name(icon))
+            .collect();
 
         // Create pool if needed
         if self.pool.is_none() {
@@ -362,7 +407,23 @@ impl DockApp {
                 color = apply_brightness(color, hover_brightness);
             }
 
-            draw_rect(canvas, self.width, icon.x, icon.y, icon.width, icon.height, color);
+            // Try to load and draw icon, fall back to colored square
+            let icon_drawn = if let Some(name) = &icon_names[idx] {
+                if let Some(rgba_data) = self.icon_cache.load_icon(name) {
+                    // Draw icon with transparent background (no colored square)
+                    draw_icon(canvas, self.width, icon.x, icon.y, icon.width, &rgba_data, 0x0000_0000);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
+            // Draw colored square fallback if no icon was loaded
+            if !icon_drawn {
+                draw_rect(canvas, self.width, icon.x, icon.y, icon.width, icon.height, color);
+            }
 
             // Add indicator for active windows (both active type and pinned with windows)
             if icon.has_active_window {
@@ -617,6 +678,67 @@ fn draw_rect(
             let offset = (row * stride + col * 4) as usize;
             if offset + 4 <= canvas.len() {
                 canvas[offset..offset + 4].copy_from_slice(&color_bytes);
+            }
+        }
+    }
+}
+
+/// Draw an icon from RGBA pixel data onto the canvas with alpha blending.
+///
+/// # Arguments
+/// * `canvas` - The ARGB8888 canvas buffer
+/// * `canvas_width` - Width of the canvas in pixels
+/// * `x`, `y` - Top-left position to draw the icon
+/// * `size` - Size of the icon in pixels (icons are square)
+/// * `rgba_data` - RGBA pixel data (4 bytes per pixel: R, G, B, A)
+/// * `background_color` - Background color for alpha blending (ARGB format)
+#[allow(clippy::cast_possible_truncation)]
+fn draw_icon(
+    canvas: &mut [u8],
+    canvas_width: u32,
+    x: u32,
+    y: u32,
+    size: u32,
+    rgba_data: &[u8],
+    background_color: u32,
+) {
+    // Extract background color components
+    let bg_a = ((background_color >> 24) & 0xFF) as f32 / 255.0;
+    let bg_r = ((background_color >> 16) & 0xFF) as f32;
+    let bg_g = ((background_color >> 8) & 0xFF) as f32;
+    let bg_b = (background_color & 0xFF) as f32;
+
+    for row in 0..size {
+        for col in 0..size {
+            // Calculate source position in RGBA data
+            let src_offset = ((row * size + col) * 4) as usize;
+            if src_offset + 3 >= rgba_data.len() {
+                continue;
+            }
+
+            // Read RGBA components
+            let r = rgba_data[src_offset] as f32;
+            let g = rgba_data[src_offset + 1] as f32;
+            let b = rgba_data[src_offset + 2] as f32;
+            let a = rgba_data[src_offset + 3] as f32 / 255.0;
+
+            // Alpha blend with background
+            let out_r = (r * a + bg_r * (1.0 - a)) as u8;
+            let out_g = (g * a + bg_g * (1.0 - a)) as u8;
+            let out_b = (b * a + bg_b * (1.0 - a)) as u8;
+            let out_a = ((a + bg_a * (1.0 - a)) * 255.0) as u8;
+
+            // Calculate destination position in ARGB canvas
+            let canvas_x = x + col;
+            let canvas_y = y + row;
+            let offset = ((canvas_y * canvas_width + canvas_x) * 4) as usize;
+
+            // Write ARGB bytes (note: byte order is B, G, R, A in memory)
+            if offset + 4 <= canvas.len() {
+                canvas[offset] = out_b;
+                canvas[offset + 1] = out_g;
+                canvas[offset + 2] = out_r;
+                canvas[offset + 3] = out_a;
             }
         }
     }
