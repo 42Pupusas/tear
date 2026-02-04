@@ -33,6 +33,21 @@ use wayland_client::{
     Connection, QueueHandle,
 };
 
+/// Dock visibility state machine
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DockState {
+    /// Dock is hidden, only trigger zone visible
+    Hidden,
+    /// Dock is animating to visible
+    Showing,
+    /// Dock is fully visible, pointer is on a surface
+    Visible,
+    /// Dock is visible, pointer left but hide timer is running
+    WaitingToHide,
+    /// Dock is animating to hidden
+    Hiding,
+}
+
 /// Main dock application state.
 pub struct DockApp {
     config: Config,
@@ -56,16 +71,16 @@ pub struct DockApp {
     width: u32,
     height: u32,
     configured: bool,
-    dock_visible: bool,
     icon_positions: Vec<IconPosition>,
     hovered_icon: Option<usize>,
     pointer_x: f64,
     pointer_y: f64,
+    dock_state: DockState,
+    pointer_on_trigger: bool,
+    pointer_on_dock: bool,
     hide_timer: Option<RegistrationToken>,
-    just_hidden: bool,
     animation_timer: Option<RegistrationToken>,
     current_anim_height: u32,
-    animating_to_visible: bool,
     active_windows: Arc<Mutex<Vec<Window>>>,
     last_window_ids: Vec<String>,
     refresh_timer: Option<RegistrationToken>,
@@ -183,16 +198,16 @@ impl DockApp {
             width: 0,
             height,
             configured: false,
-            dock_visible: !auto_hide, // Start visible if auto_hide is false
             icon_positions: Vec::new(),
             hovered_icon: None,
             pointer_x: 0.0,
             pointer_y: 0.0,
+            dock_state: if auto_hide { DockState::Hidden } else { DockState::Visible },
+            pointer_on_trigger: false,
+            pointer_on_dock: false,
             hide_timer: None,
-            just_hidden: false,
             animation_timer: None,
             current_anim_height: if auto_hide { 1 } else { height },
-            animating_to_visible: false,
             active_windows,
             last_window_ids: Vec::new(),
             refresh_timer: None,
@@ -271,7 +286,7 @@ impl DockApp {
             }
 
             // Check if window list changed and trigger redraw
-            if app.dock_visible {
+            if app.is_visible() {
                 let active_windows = app.active_windows.lock().unwrap();
                 let current_ids: Vec<String> = active_windows.iter().map(|w| w.address.clone()).collect();
 
@@ -539,33 +554,6 @@ impl DockApp {
         }
     }
 
-    /// Show the dock with animation.
-    fn show_dock(&mut self) {
-        if self.dock_visible {
-            println!("  [show_dock] Already visible, skipping");
-            return;
-        }
-        if self.animating_to_visible {
-            println!("  [show_dock] Already animating to visible, skipping");
-            return;
-        }
-
-        println!("✓ [show_dock] Starting show animation");
-        self.animating_to_visible = true;
-        self.start_animation();
-    }
-
-    /// Hide the dock with animation.
-    fn hide_dock(&mut self) {
-        if !self.dock_visible || !self.animating_to_visible {
-            return;
-        }
-
-        println!("✓ Starting hide animation");
-        self.animating_to_visible = false;
-        self.just_hidden = true;
-        self.start_animation();
-    }
 
     /// Start the slide animation.
     fn start_animation(&mut self) {
@@ -586,7 +574,8 @@ impl DockApp {
 
     /// Advance one frame of the animation.
     fn animate_frame(&mut self) {
-        let target_height = if self.animating_to_visible {
+        let is_showing = matches!(self.dock_state, DockState::Showing);
+        let target_height = if is_showing {
             self.config.dock.height
         } else {
             1 // Hidden state
@@ -616,9 +605,7 @@ impl DockApp {
                 self.loop_handle.remove(token);
             }
 
-            if self.animating_to_visible {
-                self.dock_visible = true;
-
+            if is_showing {
                 // Recalculate layout with active windows
                 let active_windows: Vec<_> = self.active_windows.lock().unwrap().clone();
                 self.icon_positions = calculate_hybrid_layout(
@@ -629,11 +616,10 @@ impl DockApp {
                 );
 
                 self.configured = true; // Trigger a draw
-                println!("✓ Dock fully shown");
+                self.on_animation_complete_showing();
             } else {
-                self.dock_visible = false;
                 self.hovered_icon = None;
-                println!("✓ Dock fully hidden");
+                self.on_animation_complete_hiding();
             }
         }
     }
@@ -650,12 +636,96 @@ impl DockApp {
         let timer = Timer::from_duration(delay);
         if let Ok(token) = self.loop_handle.insert_source(timer, |_, _, app| {
             println!("✓ Hide timer fired");
-            app.hide_dock();
+            app.on_hide_timer_expired();
             calloop::timer::TimeoutAction::Drop
         }) {
             self.hide_timer = Some(token);
             println!("  Hide timer started ({} ms)", self.config.dock.hide_delay_ms);
         }
+    }
+
+    fn cancel_hide_timer(&mut self) {
+        if let Some(token) = self.hide_timer.take() {
+            self.loop_handle.remove(token);
+        }
+    }
+
+    fn is_visible(&self) -> bool {
+        !matches!(self.dock_state, DockState::Hidden)
+    }
+
+    fn is_animating(&self) -> bool {
+        matches!(self.dock_state, DockState::Showing | DockState::Hiding)
+    }
+
+    fn on_pointer_enter(&mut self, is_trigger: bool) {
+        if is_trigger {
+            self.pointer_on_trigger = true;
+        } else {
+            self.pointer_on_dock = true;
+        }
+
+        self.cancel_hide_timer();
+
+        match self.dock_state {
+            DockState::Hidden => {
+                println!("  STATE: Hidden → Showing");
+                self.dock_state = DockState::Showing;
+                self.start_animation();
+            }
+            DockState::WaitingToHide => {
+                println!("  STATE: WaitingToHide → Visible");
+                self.dock_state = DockState::Visible;
+            }
+            DockState::Hiding => {
+                println!("  STATE: Hiding → Showing");
+                self.dock_state = DockState::Showing;
+            }
+            _ => {}
+        }
+    }
+
+    fn on_pointer_leave(&mut self, is_trigger: bool) {
+        if is_trigger {
+            self.pointer_on_trigger = false;
+        } else {
+            self.pointer_on_dock = false;
+        }
+
+        if !self.pointer_on_trigger && !self.pointer_on_dock {
+            match self.dock_state {
+                DockState::Visible if self.config.dock.auto_hide => {
+                    println!("  STATE: Visible → WaitingToHide");
+                    self.dock_state = DockState::WaitingToHide;
+                    self.start_hide_timer();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn on_hide_timer_expired(&mut self) {
+        if matches!(self.dock_state, DockState::WaitingToHide) {
+            println!("  STATE: WaitingToHide → Hiding");
+            self.dock_state = DockState::Hiding;
+            self.start_animation();
+        }
+    }
+
+    fn on_animation_complete_showing(&mut self) {
+        println!("  STATE: Showing → Visible");
+        self.dock_state = DockState::Visible;
+
+        if !self.pointer_on_trigger && !self.pointer_on_dock && self.config.dock.auto_hide {
+            println!("  STATE: Visible → WaitingToHide");
+            self.dock_state = DockState::WaitingToHide;
+            self.start_hide_timer();
+        }
+    }
+
+    fn on_animation_complete_hiding(&mut self) {
+        println!("  STATE: Hiding → Hidden");
+        self.dock_state = DockState::Hidden;
     }
 
 }
@@ -907,7 +977,7 @@ impl LayerShellHandler for DockApp {
             self.height = configure.new_size.1.max(self.config.dock.height);
 
             // Only trigger redraw if dock is visible
-            if self.dock_visible {
+            if self.is_visible() {
                 self.configured = true;
 
                 // Recalculate icon layout with active windows
@@ -993,41 +1063,16 @@ impl PointerHandler for DockApp {
 
             match event.kind {
                 Enter { .. } => {
-                    println!("[ENTER] {} | dock_visible={} just_hidden={} animating_to_visible={}",
-                        surface_name, self.dock_visible, self.just_hidden, self.animating_to_visible);
-
-                    if is_trigger || (!self.dock_visible && !is_trigger) {
-                        // Trigger surface OR hidden dock surface should both trigger show
-                        if !self.just_hidden {
-                            println!("  → Calling show_dock()");
-                            self.show_dock();
-                        } else {
-                            println!("  → Ignoring (just_hidden=true)");
-                        }
-                    } else {
-                        // Visible dock - cancel hide timer if entering
-                        if let Some(token) = self.hide_timer.take() {
-                            self.loop_handle.remove(token);
-                            println!("  → Hide timer cancelled");
-                        }
-                    }
+                    println!("[ENTER] {} | state={:?} ptr_trigger={} ptr_dock={}",
+                        surface_name, self.dock_state, self.pointer_on_trigger, self.pointer_on_dock);
+                    self.on_pointer_enter(is_trigger);
                 }
                 Leave { .. } => {
-                    println!("[LEAVE] {} | dock_visible={} just_hidden={}",
-                        surface_name, self.dock_visible, self.just_hidden);
+                    println!("[LEAVE] {} | state={:?} ptr_trigger={} ptr_dock={}",
+                        surface_name, self.dock_state, self.pointer_on_trigger, self.pointer_on_dock);
+                    self.on_pointer_leave(is_trigger);
 
-                    if is_trigger {
-                        // Clear the just_hidden flag when leaving trigger zone
-                        if self.just_hidden {
-                            self.just_hidden = false;
-                            println!("  → Cleared just_hidden flag");
-                        }
-                    } else if self.config.dock.auto_hide && self.dock_visible {
-                        println!("  → Starting hide timer");
-                        self.start_hide_timer();
-                    }
-
-                    if self.hovered_icon.is_some() {
+                    if !is_trigger && self.hovered_icon.is_some() {
                         self.hovered_icon = None;
                         needs_redraw = true;
                     }
@@ -1057,7 +1102,7 @@ impl PointerHandler for DockApp {
             }
         }
 
-        if needs_redraw && self.dock_visible {
+        if needs_redraw && self.is_visible() {
             if let Err(e) = self.draw() {
                 eprintln!("Error drawing: {e}");
             }
