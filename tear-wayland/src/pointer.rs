@@ -78,10 +78,24 @@ impl PointerEvent {
     #[must_use]
     pub const fn position(&self) -> Option<(f64, f64)> {
         match *self {
-            Self::Enter { surface_x, surface_y }
-            | Self::Motion { surface_x, surface_y }
-            | Self::ButtonPress { surface_x, surface_y, .. }
-            | Self::ButtonRelease { surface_x, surface_y, .. } => Some((surface_x, surface_y)),
+            Self::Enter {
+                surface_x,
+                surface_y,
+            }
+            | Self::Motion {
+                surface_x,
+                surface_y,
+            }
+            | Self::ButtonPress {
+                surface_x,
+                surface_y,
+                ..
+            }
+            | Self::ButtonRelease {
+                surface_x,
+                surface_y,
+                ..
+            } => Some((surface_x, surface_y)),
             Self::Leave => None,
         }
     }
@@ -170,7 +184,10 @@ impl PointerState {
     #[allow(clippy::missing_const_for_fn)] // False positive - mutable self prevents const
     pub fn update(&mut self, event: &PointerEvent) {
         match *event {
-            PointerEvent::Enter { surface_x, surface_y } => {
+            PointerEvent::Enter {
+                surface_x,
+                surface_y,
+            } => {
                 self.inside = true;
                 self.x = surface_x;
                 self.y = surface_y;
@@ -182,11 +199,18 @@ impl PointerState {
                 self.right_pressed = false;
                 self.middle_pressed = false;
             }
-            PointerEvent::Motion { surface_x, surface_y } => {
+            PointerEvent::Motion {
+                surface_x,
+                surface_y,
+            } => {
                 self.x = surface_x;
                 self.y = surface_y;
             }
-            PointerEvent::ButtonPress { button, surface_x, surface_y } => {
+            PointerEvent::ButtonPress {
+                button,
+                surface_x,
+                surface_y,
+            } => {
                 self.x = surface_x;
                 self.y = surface_y;
                 match MouseButton::from_code(button) {
@@ -196,7 +220,11 @@ impl PointerState {
                     None => {}
                 }
             }
-            PointerEvent::ButtonRelease { button, surface_x, surface_y } => {
+            PointerEvent::ButtonRelease {
+                button,
+                surface_x,
+                surface_y,
+            } => {
                 self.x = surface_x;
                 self.y = surface_y;
                 match MouseButton::from_code(button) {

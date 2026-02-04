@@ -105,7 +105,6 @@ impl Default for DockConfig {
     }
 }
 
-
 impl Default for StyleConfig {
     fn default() -> Self {
         Self {

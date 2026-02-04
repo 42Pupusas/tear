@@ -3,8 +3,10 @@
 use calloop::{timer::Timer, EventLoop, LoopHandle, RegistrationToken};
 use log::{debug, error, info};
 use niritear::icons::IconCache;
-use niritear::layout::{calculate_hybrid_layout, find_icon_at_point, IconPosition, IconType, Window};
-use std::sync::{Arc, Mutex};
+use niritear::layout::{
+    calculate_hybrid_layout, find_icon_at_point, IconPosition, IconType, Window,
+};
+use niritear::DockError;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
@@ -25,9 +27,10 @@ use smithay_client_toolkit::{
     },
     shm::{slot::SlotPool, Shm, ShmHandler},
 };
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tear_config::Config;
 use tear_wayland::parse_hex_color;
-use std::time::Duration;
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_buffer, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
@@ -90,9 +93,7 @@ pub struct DockApp {
 
 impl DockApp {
     /// Run Niri IPC listener in background thread.
-    fn run_niri_ipc(
-        windows: Arc<Mutex<Vec<Window>>>,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn run_niri_ipc(windows: &Arc<Mutex<Vec<Window>>>) -> Result<(), DockError> {
         use tear_niri::ipc::{get_windows, EventStream};
         use tear_niri::NiriEvent;
 
@@ -117,18 +118,29 @@ impl DockApp {
             let mut windows_lock = windows.lock().unwrap();
 
             match event {
-                NiriEvent::WindowsChanged { windows: new_windows } => {
+                NiriEvent::WindowsChanged {
+                    windows: new_windows,
+                } => {
                     *windows_lock = new_windows.iter().map(Window::from_niri).collect();
                     debug!("  Windows changed: {} total", windows_lock.len());
                 }
                 NiriEvent::WindowOpenedOrChanged { window } => {
                     // Update or add window
-                    if let Some(existing) = windows_lock.iter_mut().find(|w| w.address == window.id.to_string()) {
+                    if let Some(existing) = windows_lock
+                        .iter_mut()
+                        .find(|w| w.address == window.id.to_string())
+                    {
                         *existing = Window::from_niri(&window);
-                        debug!("  Window updated: {}", window.title.as_deref().unwrap_or("(no title)"));
+                        debug!(
+                            "  Window updated: {}",
+                            window.title.as_deref().unwrap_or("(no title)")
+                        );
                     } else {
                         windows_lock.push(Window::from_niri(&window));
-                        debug!("  Window opened: {}", window.title.as_deref().unwrap_or("(no title)"));
+                        debug!(
+                            "  Window opened: {}",
+                            window.title.as_deref().unwrap_or("(no title)")
+                        );
                     }
                 }
                 NiriEvent::WindowClosed { id } => {
@@ -145,9 +157,8 @@ impl DockApp {
         Ok(())
     }
 
-
     /// Create a new dock application and run it.
-    pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn run(config: Config) -> Result<(), DockError> {
         // Create calloop event loop
         let mut event_loop: EventLoop<DockApp> = EventLoop::try_new()?;
         let loop_handle = event_loop.handle();
@@ -176,7 +187,7 @@ impl DockApp {
         // Start Niri IPC listener
         let windows = Arc::clone(&active_windows);
         std::thread::spawn(move || {
-            if let Err(e) = Self::run_niri_ipc(windows) {
+            if let Err(e) = Self::run_niri_ipc(&windows) {
                 error!("Niri IPC error: {e}");
             }
         });
@@ -203,7 +214,11 @@ impl DockApp {
             hovered_icon: None,
             pointer_x: 0.0,
             pointer_y: 0.0,
-            dock_state: if auto_hide { DockState::Hidden } else { DockState::Visible },
+            dock_state: if auto_hide {
+                DockState::Hidden
+            } else {
+                DockState::Visible
+            },
             pointer_on_trigger: false,
             pointer_on_dock: false,
             hide_timer: None,
@@ -238,13 +253,9 @@ impl DockApp {
 
         // Create main dock surface
         let surface = app.compositor_state.create_surface(&qh);
-        let layer_surface = app.layer_shell.create_layer_surface(
-            &qh,
-            surface,
-            Layer::Top,
-            Some("niritear"),
-            None,
-        );
+        let layer_surface =
+            app.layer_shell
+                .create_layer_surface(&qh, surface, Layer::Top, Some("niritear"), None);
 
         // Configure the layer surface
         layer_surface.set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
@@ -289,7 +300,8 @@ impl DockApp {
             // Check if window list changed and trigger redraw
             if app.is_visible() {
                 let active_windows = app.active_windows.lock().unwrap();
-                let current_ids: Vec<String> = active_windows.iter().map(|w| w.address.clone()).collect();
+                let current_ids: Vec<String> =
+                    active_windows.iter().map(|w| w.address.clone()).collect();
 
                 // Check if window IDs changed (not just count)
                 if current_ids != app.last_window_ids {
@@ -337,7 +349,10 @@ impl DockApp {
         match icon.icon_type {
             IconType::Pinned => {
                 // Get icon name from config
-                self.config.dock.pinned.apps
+                self.config
+                    .dock
+                    .pinned
+                    .apps
                     .get(icon.index)
                     .and_then(|app| app.icon.clone())
             }
@@ -362,23 +377,28 @@ impl DockApp {
     }
 
     /// Draw the dock.
-    fn draw(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    fn draw(&mut self) -> Result<(), DockError> {
         if self.width == 0 || self.height == 0 {
             return Ok(());
         }
 
-        let layer_surface = self.layer_surface.as_ref().ok_or("No layer surface")?;
+        let layer_surface = self
+            .layer_surface
+            .as_ref()
+            .ok_or_else(|| DockError::Other("No layer surface".to_string()))?;
         let surface = layer_surface.wl_surface();
 
         // Pre-load all icon names before borrowing pool mutably
-        let icon_names: Vec<Option<String>> = self.icon_positions
+        let icon_names: Vec<Option<String>> = self
+            .icon_positions
             .iter()
             .map(|icon| self.get_icon_name(icon))
             .collect();
 
         // Create pool if needed
         if self.pool.is_none() {
-            let pool = SlotPool::new((self.width * self.height * 4) as usize, &self.shm_state)?;
+            let pool = SlotPool::new((self.width * self.height * 4) as usize, &self.shm_state)
+                .map_err(|e| DockError::ShmPoolCreate(e.to_string()))?;
             self.pool = Some(pool);
         }
 
@@ -390,16 +410,12 @@ impl DockApp {
         let stride_i32 = i32::try_from(self.width * 4)?;
 
         // Get a buffer
-        let (buffer, canvas) = pool.create_buffer(
-            width_i32,
-            height_i32,
-            stride_i32,
-            wl_shm::Format::Argb8888,
-        )?;
+        let (buffer, canvas) = pool
+            .create_buffer(width_i32, height_i32, stride_i32, wl_shm::Format::Argb8888)
+            .map_err(|e| DockError::ShmBufferCreate(e.to_string()))?;
 
         // Parse background color
-        let bg_color =
-            parse_hex_color(&self.config.dock.style.background).unwrap_or(0xFF1E_1E2E);
+        let bg_color = parse_hex_color(&self.config.dock.style.background).unwrap_or(0xFF1E_1E2E);
 
         // Fill with background color
         for pixel in canvas.chunks_exact_mut(4) {
@@ -434,7 +450,16 @@ impl DockApp {
             let icon_drawn = if let Some(name) = &icon_names[idx] {
                 if let Some(rgba_data) = self.icon_cache.load_icon(name) {
                     // Draw icon with transparent background and brightness effect
-                    draw_icon(canvas, self.width, icon.x, icon.y, icon.width, &rgba_data, 0x0000_0000, brightness);
+                    draw_icon(
+                        canvas,
+                        self.width,
+                        icon.x,
+                        icon.y,
+                        icon.width,
+                        &rgba_data,
+                        0x0000_0000,
+                        brightness,
+                    );
                     true
                 } else {
                     false
@@ -445,7 +470,15 @@ impl DockApp {
 
             // Draw colored square fallback if no icon was loaded
             if !icon_drawn {
-                draw_rect(canvas, self.width, icon.x, icon.y, icon.width, icon.height, color);
+                draw_rect(
+                    canvas,
+                    self.width,
+                    icon.x,
+                    icon.y,
+                    icon.width,
+                    icon.height,
+                    color,
+                );
             }
 
             // Add indicator for active windows (both active type and pinned with windows)
@@ -454,12 +487,22 @@ impl DockApp {
                 let dot_size = 4;
                 let dot_x = icon.x + (icon.width - dot_size) / 2;
                 let dot_y = icon.y + icon.height - dot_size - 2;
-                draw_rect(canvas, self.width, dot_x, dot_y, dot_size, dot_size, 0xFF_FF_FF_FF);
+                draw_rect(
+                    canvas,
+                    self.width,
+                    dot_x,
+                    dot_y,
+                    dot_size,
+                    dot_size,
+                    0xFF_FF_FF_FF,
+                );
             }
         }
 
         // Attach buffer to surface
-        buffer.attach_to(surface)?;
+        buffer
+            .attach_to(surface)
+            .map_err(|e| DockError::BufferActivate(e.to_string()))?;
         surface.damage_buffer(0, 0, width_i32, height_i32);
         surface.commit();
 
@@ -469,7 +512,7 @@ impl DockApp {
     }
 
     /// Draw the trigger surface (invisible 2px strip).
-    fn draw_trigger(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    fn draw_trigger(&mut self) -> Result<(), DockError> {
         let Some(trigger_surface) = &self.trigger_surface else {
             return Ok(());
         };
@@ -478,7 +521,8 @@ impl DockApp {
 
         // Create pool if needed (very small for 2px height)
         if self.trigger_pool.is_none() {
-            let pool = SlotPool::new((self.width * 2 * 4) as usize, &self.shm_state)?;
+            let pool = SlotPool::new((self.width * 2 * 4) as usize, &self.shm_state)
+                .map_err(|e| DockError::ShmPoolCreate(e.to_string()))?;
             self.trigger_pool = Some(pool);
         }
 
@@ -487,12 +531,14 @@ impl DockApp {
         let width_i32 = i32::try_from(self.width)?;
 
         // Get a buffer (2px height)
-        let (buffer, canvas) = pool.create_buffer(
-            width_i32,
-            2,
-            i32::try_from(self.width * 4)?,
-            wl_shm::Format::Argb8888,
-        )?;
+        let (buffer, canvas) = pool
+            .create_buffer(
+                width_i32,
+                2,
+                i32::try_from(self.width * 4)?,
+                wl_shm::Format::Argb8888,
+            )
+            .map_err(|e| DockError::ShmBufferCreate(e.to_string()))?;
 
         // Fill with fully transparent (invisible)
         for pixel in canvas.chunks_exact_mut(4) {
@@ -500,7 +546,9 @@ impl DockApp {
         }
 
         // Attach buffer to surface
-        buffer.attach_to(surface)?;
+        buffer
+            .attach_to(surface)
+            .map_err(|e| DockError::BufferActivate(e.to_string()))?;
         surface.damage_buffer(0, 0, width_i32, 2);
         surface.commit();
 
@@ -555,7 +603,6 @@ impl DockApp {
         }
     }
 
-
     /// Start the slide animation.
     fn start_animation(&mut self) {
         // Cancel existing animation timer if any
@@ -589,7 +636,10 @@ impl DockApp {
         if self.current_anim_height < target_height {
             self.current_anim_height = (self.current_anim_height + step).min(target_height);
         } else if self.current_anim_height > target_height {
-            self.current_anim_height = self.current_anim_height.saturating_sub(step).max(target_height);
+            self.current_anim_height = self
+                .current_anim_height
+                .saturating_sub(step)
+                .max(target_height);
         }
 
         // Update the surface (always overlay, never reserve space)
@@ -609,12 +659,8 @@ impl DockApp {
             if is_showing {
                 // Recalculate layout with active windows
                 let active_windows: Vec<_> = self.active_windows.lock().unwrap().clone();
-                self.icon_positions = calculate_hybrid_layout(
-                    &self.config,
-                    self.width,
-                    self.height,
-                    &active_windows,
-                );
+                self.icon_positions =
+                    calculate_hybrid_layout(&self.config, self.width, self.height, &active_windows);
 
                 self.configured = true; // Trigger a draw
                 self.on_animation_complete_showing();
@@ -641,7 +687,10 @@ impl DockApp {
             calloop::timer::TimeoutAction::Drop
         }) {
             self.hide_timer = Some(token);
-            debug!("  Hide timer started ({} ms)", self.config.dock.hide_delay_ms);
+            debug!(
+                "  Hide timer started ({} ms)",
+                self.config.dock.hide_delay_ms
+            );
         }
     }
 
@@ -728,7 +777,6 @@ impl DockApp {
         debug!("  STATE: Hiding → Hidden");
         self.dock_state = DockState::Hidden;
     }
-
 }
 
 /// Draw a filled rectangle in the canvas.
@@ -965,13 +1013,15 @@ impl LayerShellHandler for DockApp {
         _serial: u32,
     ) {
         // Check if this is the trigger surface
-        let is_trigger = self.trigger_surface.as_ref()
-            .map_or(false, |t| t == layer);
+        let is_trigger = self.trigger_surface.as_ref().map_or(false, |t| t == layer);
 
         if is_trigger {
             // Trigger surface configured
             self.trigger_configured = true;
-            info!("✓ Trigger surface configured: {}x{}", configure.new_size.0, configure.new_size.1);
+            info!(
+                "✓ Trigger surface configured: {}x{}",
+                configure.new_size.0, configure.new_size.1
+            );
         } else {
             // Main dock surface configured
             self.width = configure.new_size.0;
@@ -983,15 +1033,12 @@ impl LayerShellHandler for DockApp {
 
                 // Recalculate icon layout with active windows
                 let active_windows: Vec<_> = self.active_windows.lock().unwrap().clone();
-                self.icon_positions = calculate_hybrid_layout(
-                    &self.config,
-                    self.width,
-                    self.height,
-                    &active_windows,
-                );
+                self.icon_positions =
+                    calculate_hybrid_layout(&self.config, self.width, self.height, &active_windows);
 
                 info!("✓ Configured: {}x{}", self.width, self.height);
-                debug!("  {} icons positioned ({} pinned, {} active)",
+                debug!(
+                    "  {} icons positioned ({} pinned, {} active)",
                     self.icon_positions.len(),
                     self.config.dock.pinned.apps.len(),
                     active_windows.len()
@@ -1057,20 +1104,32 @@ impl PointerHandler for DockApp {
 
         for event in events {
             // Check if this is the trigger surface
-            let is_trigger = self.trigger_surface.as_ref()
+            let is_trigger = self
+                .trigger_surface
+                .as_ref()
                 .map_or(false, |t| &event.surface == t.wl_surface());
 
             let surface_name = if is_trigger { "TRIGGER" } else { "DOCK" };
 
             match event.kind {
                 Enter { .. } => {
-                    debug!("[ENTER] {} | state={:?} ptr_trigger={} ptr_dock={}",
-                        surface_name, self.dock_state, self.pointer_on_trigger, self.pointer_on_dock);
+                    debug!(
+                        "[ENTER] {} | state={:?} ptr_trigger={} ptr_dock={}",
+                        surface_name,
+                        self.dock_state,
+                        self.pointer_on_trigger,
+                        self.pointer_on_dock
+                    );
                     self.on_pointer_enter(is_trigger);
                 }
                 Leave { .. } => {
-                    debug!("[LEAVE] {} | state={:?} ptr_trigger={} ptr_dock={}",
-                        surface_name, self.dock_state, self.pointer_on_trigger, self.pointer_on_dock);
+                    debug!(
+                        "[LEAVE] {} | state={:?} ptr_trigger={} ptr_dock={}",
+                        surface_name,
+                        self.dock_state,
+                        self.pointer_on_trigger,
+                        self.pointer_on_dock
+                    );
                     self.on_pointer_leave(is_trigger);
 
                     if !is_trigger && self.hovered_icon.is_some() {
@@ -1083,7 +1142,11 @@ impl PointerHandler for DockApp {
                         self.pointer_x = event.position.0;
                         self.pointer_y = event.position.1;
 
-                        let new_hover = find_icon_at_point(&self.icon_positions, self.pointer_x, self.pointer_y);
+                        let new_hover = find_icon_at_point(
+                            &self.icon_positions,
+                            self.pointer_x,
+                            self.pointer_y,
+                        );
                         if new_hover != self.hovered_icon {
                             self.hovered_icon = new_hover;
                             needs_redraw = true;

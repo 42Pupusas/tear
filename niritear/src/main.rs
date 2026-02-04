@@ -36,7 +36,7 @@ fn main() {
 }
 
 /// Run the dock application.
-fn run_dock(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+fn run_dock(config: Config) -> Result<(), niritear::DockError> {
     DockApp::run(config)
 }
 

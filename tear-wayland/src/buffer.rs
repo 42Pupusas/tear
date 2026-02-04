@@ -65,15 +65,12 @@ impl ShmBuffer {
         let fd = create_shm_fd()?;
 
         // Set the file size
-        rustix::io::retry_on_intr(|| {
-            rustix::fs::ftruncate(&fd, size as u64)
-        })
-        .map_err(|e| BufferError::SetSize(e.to_string()))?;
+        rustix::io::retry_on_intr(|| rustix::fs::ftruncate(&fd, size as u64))
+            .map_err(|e| BufferError::SetSize(e.to_string()))?;
 
         // Memory map the file
         let mmap = unsafe {
-            memmap2::MmapMut::map_mut(&fd)
-                .map_err(|e| BufferError::Mmap(e.to_string()))?
+            memmap2::MmapMut::map_mut(&fd).map_err(|e| BufferError::Mmap(e.to_string()))?
         };
 
         // Create wl_shm_pool
@@ -84,7 +81,7 @@ impl ShmBuffer {
         // Create wl_buffer from pool
         #[allow(clippy::cast_possible_wrap)]
         let buffer = pool.create_buffer(
-            0,                                    // offset
+            0, // offset
             width as i32,
             height as i32,
             stride as i32,
@@ -197,8 +194,7 @@ fn create_shm_fd() -> Result<rustix::fd::OwnedFd, std::io::Error> {
 fn create_tmp_file() -> Result<rustix::fd::OwnedFd, std::io::Error> {
     use std::env;
 
-    let runtime_dir = env::var("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|_| "/tmp".to_string());
+    let runtime_dir = env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
 
     let mut path = std::path::PathBuf::from(runtime_dir);
     path.push("wl_shm-XXXXXX");
@@ -229,7 +225,10 @@ pub fn parse_hex_color(hex: &str) -> Result<u32, String> {
     let hex = hex.trim_start_matches('#');
 
     if hex.len() != 8 {
-        return Err(format!("Invalid color format: expected 8 hex digits, got {}", hex.len()));
+        return Err(format!(
+            "Invalid color format: expected 8 hex digits, got {}",
+            hex.len()
+        ));
     }
 
     u32::from_str_radix(hex, 16)

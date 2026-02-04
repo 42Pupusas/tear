@@ -25,7 +25,7 @@ pub enum IconError {
 /// Icon cache with LRU eviction strategy.
 pub struct IconCache {
     cache: LruCache<String, Arc<Vec<u8>>>,
-    failed_icons: std::collections::HashSet<String>,  // Track failed lookups to avoid spam
+    failed_icons: std::collections::HashSet<String>, // Track failed lookups to avoid spam
     icon_size: u32,
     theme: String,
 }
@@ -121,15 +121,7 @@ impl IconCache {
     /// Find the path to an icon using freedesktop icon theme spec.
     fn find_icon_path(&self, name: &str) -> Option<PathBuf> {
         // Try multiple sizes around our target size
-        let sizes = [
-            self.icon_size,
-            48,
-            64,
-            32,
-            128,
-            256,
-            16,
-        ];
+        let sizes = [self.icon_size, 48, 64, 32, 128, 256, 16];
 
         for size in &sizes {
             if let Some(path) = lookup(name)
@@ -142,7 +134,9 @@ impl IconCache {
         }
 
         // Try multiple common themes as fallback
-        let fallback_themes = ["hicolor", "Adwaita", "gnome", "Humanity", "Cosmic", "breeze"];
+        let fallback_themes = [
+            "hicolor", "Adwaita", "gnome", "Humanity", "Cosmic", "breeze",
+        ];
         for theme in &fallback_themes {
             if theme == &self.theme.as_str() {
                 continue; // Already tried this theme
@@ -210,7 +204,7 @@ impl IconCache {
         let scaled = img.resize_exact(
             self.icon_size,
             self.icon_size,
-            FilterType::Lanczos3,  // High-quality scaling
+            FilterType::Lanczos3, // High-quality scaling
         );
 
         // Convert to RGBA8
@@ -235,22 +229,22 @@ impl IconCache {
             ..Default::default()
         };
 
-        let tree = usvg::Tree::from_data(&svg_data, &opts)
-            .map_err(|e| IconError::Image(image::ImageError::Decoding(
+        let tree = usvg::Tree::from_data(&svg_data, &opts).map_err(|e| {
+            IconError::Image(image::ImageError::Decoding(
                 image::error::DecodingError::new(
                     image::error::ImageFormatHint::Unknown,
-                    format!("SVG parse error: {}", e)
-                )
-            )))?;
+                    format!("SVG parse error: {e}"),
+                ),
+            ))
+        })?;
 
         // Create pixmap for rendering at target size
         let size = self.icon_size;
-        let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)
-            .ok_or_else(|| IconError::Image(image::ImageError::Limits(
-                image::error::LimitError::from_kind(
-                    image::error::LimitErrorKind::DimensionError
-                )
-            )))?;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).ok_or_else(|| {
+            IconError::Image(image::ImageError::Limits(
+                image::error::LimitError::from_kind(image::error::LimitErrorKind::DimensionError),
+            ))
+        })?;
 
         // Calculate transform to fit SVG to target size
         let tree_size = tree.size();

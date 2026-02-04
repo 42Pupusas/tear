@@ -198,7 +198,9 @@ pub fn calculate_hybrid_layout(
         }
 
         // Find the first matching window for this pinned app
-        let matching_window = active_windows.iter().find(|w| window_matches_app(w, &app.command));
+        let matching_window = active_windows
+            .iter()
+            .find(|w| window_matches_app(w, &app.command));
 
         positions.push(IconPosition {
             x: current_x,
@@ -219,7 +221,12 @@ pub fn calculate_hybrid_layout(
     let unpinned_windows: Vec<_> = active_windows
         .iter()
         .filter(|window| {
-            !config.dock.pinned.apps.iter().any(|app| window_matches_app(window, &app.command))
+            !config
+                .dock
+                .pinned
+                .apps
+                .iter()
+                .any(|app| window_matches_app(window, &app.command))
         })
         .collect();
 
