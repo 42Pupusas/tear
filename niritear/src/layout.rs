@@ -132,7 +132,7 @@ fn extract_executable(command: &str) -> String {
     let exe = parts.first().unwrap_or(&"");
 
     // Strip path and get just the filename
-    let exe_name = exe.split('/').last().unwrap_or(exe);
+    let exe_name = exe.split('/').next_back().unwrap_or(exe);
 
     // Remove file extension if it's an AppImage
     exe_name.trim_end_matches(".AppImage").to_lowercase()
@@ -144,7 +144,7 @@ fn window_matches_app(window: &Window, command: &str) -> bool {
     let exe = extract_executable(command);
 
     // Normalize strings: remove hyphens and dots for comparison
-    let normalize = |s: &str| s.replace('-', "").replace('.', "");
+    let normalize = |s: &str| s.replace(['-', '.'], "");
     let normalized_class = normalize(&window_class);
     let normalized_exe = normalize(&exe);
 
@@ -360,6 +360,7 @@ mod tests {
                 label: "Icon1".to_string(),
                 icon_type: IconType::Pinned,
                 window_address: None,
+                has_active_window: false,
             },
             IconPosition {
                 x: 62,
@@ -370,6 +371,7 @@ mod tests {
                 label: "Icon2".to_string(),
                 icon_type: IconType::Pinned,
                 window_address: None,
+                has_active_window: false,
             },
         ];
 

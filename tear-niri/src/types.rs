@@ -23,7 +23,7 @@ pub struct Window {
 }
 
 impl Window {
-    /// Get a display name for this window (app_id or title).
+    /// Get a display name for this window (`app_id` or title).
     #[must_use]
     pub fn display_name(&self) -> &str {
         if let Some(app_id) = &self.app_id {

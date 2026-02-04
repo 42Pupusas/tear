@@ -255,6 +255,7 @@ impl PointerState {
 }
 
 #[cfg(test)]
+#[allow(clippy::float_cmp)] // Exact values in tests
 mod tests {
     use super::*;
 

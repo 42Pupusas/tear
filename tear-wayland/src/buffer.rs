@@ -252,15 +252,15 @@ mod tests {
         // #1e1e2eff = RGBA(30, 30, 46, 255)
         // Should convert to ARGB: 0xFF1E1E2E
         let color = parse_hex_color("#1e1e2eff").unwrap();
-        assert_eq!(color, 0xFF1E1E2E);
+        assert_eq!(color, 0xFF1E_1E2E);
 
         // #00000000 = transparent black
         let color = parse_hex_color("#00000000").unwrap();
-        assert_eq!(color, 0x00000000);
+        assert_eq!(color, 0x0000_0000);
 
         // #FFFFFFFF = opaque white
         let color = parse_hex_color("#FFFFFFFF").unwrap();
-        assert_eq!(color, 0xFFFFFFFF);
+        assert_eq!(color, 0xFFFF_FFFF);
     }
 
     #[test]

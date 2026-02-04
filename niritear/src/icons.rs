@@ -51,7 +51,7 @@ impl IconCache {
     /// Load an icon by name, returning RGBA pixel data.
     ///
     /// Returns `None` if the icon cannot be found or loaded.
-    /// The returned data is an Arc<Vec<u8>> with length icon_size * icon_size * 4 (RGBA).
+    /// The returned data is an Arc<Vec<u8>> with length `icon_size` * `icon_size` * 4 (RGBA).
     pub fn load_icon(&mut self, name: &str) -> Option<Arc<Vec<u8>>> {
         // Check cache first
         if let Some(cached) = self.cache.get(name) {
@@ -73,7 +73,7 @@ impl IconCache {
             }
             Err(e) => {
                 // Log error only once per icon
-                warn!("Failed to load icon '{}': {}", name, e);
+                warn!("Failed to load icon '{name}': {e}");
                 // Mark as failed to avoid repeated error messages
                 self.failed_icons.insert(name.to_string());
                 None
@@ -107,7 +107,7 @@ impl IconCache {
         // Try extracting just the base name (remove domain for app IDs)
         // e.g., "org.gnome.Nautilus" → "nautilus"
         if name.contains('.') {
-            if let Some(base_name) = name.split('.').last() {
+            if let Some(base_name) = name.split('.').next_back() {
                 let base_lower = base_name.to_lowercase();
                 if let Some(path) = self.find_icon_path(&base_lower) {
                     return self.decode_and_scale(&path);
@@ -119,6 +119,7 @@ impl IconCache {
     }
 
     /// Find the path to an icon using freedesktop icon theme spec.
+    #[allow(clippy::cast_possible_truncation)] // Icon sizes are always small (< 512)
     fn find_icon_path(&self, name: &str) -> Option<PathBuf> {
         // Try multiple sizes around our target size
         let sizes = [self.icon_size, 48, 64, 32, 128, 256, 16];
@@ -180,7 +181,7 @@ impl IconCache {
         // Try /usr/share/pixmaps as last resort
         let pixmaps_dir = Path::new("/usr/share/pixmaps");
         for ext in &["png", "xpm", "svg"] {
-            let filename = format!("{}.{}", name, ext);
+            let filename = format!("{name}.{ext}");
             let path = pixmaps_dir.join(&filename);
             if path.exists() {
                 return Some(path);
@@ -215,6 +216,7 @@ impl IconCache {
     }
 
     /// Decode and render an SVG file.
+    #[allow(clippy::cast_precision_loss)] // Icon sizes are small, precision loss is negligible
     fn decode_svg(&self, path: &Path) -> Result<Vec<u8>, IconError> {
         use resvg::usvg;
 

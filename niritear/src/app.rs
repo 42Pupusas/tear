@@ -53,6 +53,7 @@ enum DockState {
 }
 
 /// Main dock application state.
+#[allow(clippy::struct_excessive_bools)] // State flags are clearer than enum variants
 pub struct DockApp {
     config: Config,
     registry_state: RegistryState,
@@ -87,6 +88,7 @@ pub struct DockApp {
     current_anim_height: u32,
     active_windows: Arc<Mutex<Vec<Window>>>,
     last_window_ids: Vec<String>,
+    #[allow(dead_code)] // Reserved for future use
     refresh_timer: Option<RegistrationToken>,
     icon_cache: IconCache,
 }
@@ -102,7 +104,9 @@ impl DockApp {
             Ok(initial_windows) => {
                 let mut windows_lock = windows.lock().unwrap();
                 *windows_lock = initial_windows.iter().map(Window::from_niri).collect();
-                info!("✓ Loaded {} initial windows", windows_lock.len());
+                let count = windows_lock.len();
+                drop(windows_lock);
+                info!("✓ Loaded {count} initial windows");
             }
             Err(e) => {
                 error!("Failed to get initial windows: {e}");
@@ -158,9 +162,10 @@ impl DockApp {
     }
 
     /// Create a new dock application and run it.
+    #[allow(clippy::too_many_lines)] // Main initialization function
     pub fn run(config: Config) -> Result<(), DockError> {
         // Create calloop event loop
-        let mut event_loop: EventLoop<DockApp> = EventLoop::try_new()?;
+        let mut event_loop: EventLoop<Self> = EventLoop::try_new()?;
         let loop_handle = event_loop.handle();
 
         let conn = Connection::connect_to_env()?;
@@ -307,7 +312,7 @@ impl DockApp {
                 if current_ids != app.last_window_ids {
                     debug!("  [REDRAW] Window list changed!");
                     debug!("    Old IDs: {:?}", app.last_window_ids);
-                    debug!("    New IDs: {:?}", current_ids);
+                    debug!("    New IDs: {current_ids:?}");
                     app.last_window_ids = current_ids;
 
                     // Recalculate layout with updated windows
@@ -344,7 +349,7 @@ impl DockApp {
     /// Get the icon name for a given icon position.
     ///
     /// For pinned apps, uses the icon field from config.
-    /// For active windows, normalizes the app_id/class to a likely icon name.
+    /// For active windows, normalizes the `app_id/class` to a likely icon name.
     fn get_icon_name(&self, icon: &IconPosition) -> Option<String> {
         match icon.icon_type {
             IconType::Pinned => {
@@ -366,7 +371,7 @@ impl DockApp {
 
                 // Try extracting base name from reverse domain notation
                 let icon_name = if app_id.contains('.') {
-                    app_id.split('.').last().unwrap_or(app_id)
+                    app_id.split('.').next_back().unwrap_or(app_id)
                 } else {
                     app_id
                 };
@@ -579,7 +584,7 @@ impl DockApp {
                         // Use setsid to create a new session and detach from dock
                         if let Err(e) = std::process::Command::new("sh")
                             .arg("-c")
-                            .arg(&format!("setsid -f {}", app.command))
+                            .arg(format!("setsid -f {}", app.command))
                             .spawn()
                         {
                             error!("Failed to launch {}: {e}", app.command);
@@ -612,7 +617,7 @@ impl DockApp {
 
         // Animation: ~200ms total, 60fps = ~16ms per frame
         let timer = Timer::from_duration(Duration::from_millis(16));
-        if let Ok(token) = self.loop_handle.insert_source(timer, |_, _, app| {
+        if let Ok(token) = self.loop_handle.insert_source(timer, |_, (), app| {
             app.animate_frame();
             calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(16))
         }) {
@@ -681,7 +686,7 @@ impl DockApp {
         let delay = Duration::from_millis(self.config.dock.hide_delay_ms);
 
         let timer = Timer::from_duration(delay);
-        if let Ok(token) = self.loop_handle.insert_source(timer, |_, _, app| {
+        if let Ok(token) = self.loop_handle.insert_source(timer, |_, (), app| {
             info!("✓ Hide timer fired");
             app.on_hide_timer_expired();
             calloop::timer::TimeoutAction::Drop
@@ -700,12 +705,8 @@ impl DockApp {
         }
     }
 
-    fn is_visible(&self) -> bool {
+    const fn is_visible(&self) -> bool {
         !matches!(self.dock_state, DockState::Hidden)
-    }
-
-    fn is_animating(&self) -> bool {
-        matches!(self.dock_state, DockState::Showing | DockState::Hiding)
     }
 
     fn on_pointer_enter(&mut self, is_trigger: bool) {
@@ -820,6 +821,10 @@ fn draw_rect(
 /// * `background_color` - Background color for alpha blending (ARGB format)
 /// * `brightness` - Brightness multiplier (1.0 = normal, >1.0 = brighter)
 #[allow(clippy::cast_possible_truncation)]
+#[allow(clippy::cast_precision_loss)] // Color values are small, precision loss acceptable
+#[allow(clippy::cast_sign_loss)] // Color calculations are always positive
+#[allow(clippy::many_single_char_names)] // r,g,b,a,x,y are conventional names
+#[allow(clippy::too_many_arguments)] // All parameters needed for drawing
 fn draw_icon(
     canvas: &mut [u8],
     canvas_width: u32,
@@ -845,16 +850,16 @@ fn draw_icon(
             }
 
             // Read RGBA components and apply brightness
-            let r = (rgba_data[src_offset] as f32 * brightness).min(255.0);
-            let g = (rgba_data[src_offset + 1] as f32 * brightness).min(255.0);
-            let b = (rgba_data[src_offset + 2] as f32 * brightness).min(255.0);
-            let a = rgba_data[src_offset + 3] as f32 / 255.0;
+            let r = (f32::from(rgba_data[src_offset]) * brightness).min(255.0);
+            let g = (f32::from(rgba_data[src_offset + 1]) * brightness).min(255.0);
+            let b = (f32::from(rgba_data[src_offset + 2]) * brightness).min(255.0);
+            let a = f32::from(rgba_data[src_offset + 3]) / 255.0;
 
             // Alpha blend with background
-            let out_r = (r * a + bg_r * (1.0 - a)) as u8;
-            let out_g = (g * a + bg_g * (1.0 - a)) as u8;
-            let out_b = (b * a + bg_b * (1.0 - a)) as u8;
-            let out_a = ((a + bg_a * (1.0 - a)) * 255.0) as u8;
+            let out_r = r.mul_add(a, bg_r * (1.0 - a)) as u8;
+            let out_g = g.mul_add(a, bg_g * (1.0 - a)) as u8;
+            let out_b = b.mul_add(a, bg_b * (1.0 - a)) as u8;
+            let out_a = (bg_a.mul_add(1.0 - a, a) * 255.0) as u8;
 
             // Calculate destination position in ARGB canvas
             let canvas_x = x + col;
@@ -907,7 +912,11 @@ const fn generate_active_window_color(index: usize) -> u32 {
 
 /// Apply brightness multiplier to a color.
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 fn apply_brightness(color: u32, brightness: f32) -> u32 {
     let a = (color >> 24) & 0xFF;
     let r = ((color >> 16) & 0xFF) as f32;
@@ -1013,7 +1022,7 @@ impl LayerShellHandler for DockApp {
         _serial: u32,
     ) {
         // Check if this is the trigger surface
-        let is_trigger = self.trigger_surface.as_ref().map_or(false, |t| t == layer);
+        let is_trigger = self.trigger_surface.as_ref() == Some(layer);
 
         if is_trigger {
             // Trigger surface configured
@@ -1098,7 +1107,7 @@ impl PointerHandler for DockApp {
         _pointer: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        use PointerEventKind::{Enter, Leave, Motion, Press, Release};
+        use PointerEventKind::{Axis, Enter, Leave, Motion, Press, Release};
 
         let mut needs_redraw = false;
 
@@ -1107,7 +1116,7 @@ impl PointerHandler for DockApp {
             let is_trigger = self
                 .trigger_surface
                 .as_ref()
-                .map_or(false, |t| &event.surface == t.wl_surface());
+                .is_some_and(|t| &event.surface == t.wl_surface());
 
             let surface_name = if is_trigger { "TRIGGER" } else { "DOCK" };
 
@@ -1161,8 +1170,7 @@ impl PointerHandler for DockApp {
                         }
                     }
                 }
-                Release { .. } => {}
-                _ => {}
+                Release { .. } | Axis { .. } => {}
             }
         }
 

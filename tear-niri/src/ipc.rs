@@ -79,9 +79,10 @@ impl EventStream {
             .stdout(Stdio::piped())
             .spawn()?;
 
-        let stdout = child.stdout.take().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::Other, "Failed to capture stdout")
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("Failed to capture stdout"))?;
 
         Ok(Self {
             reader: BufReader::new(stdout),
@@ -109,17 +110,14 @@ impl EventStream {
         }
 
         // Try to parse as JSON event
-        match serde_json::from_str(line.trim()) {
-            Ok(event) => Ok(Some(event)),
-            Err(_) => {
-                // Skip unparseable events
-                self.next_event()
-            }
-        }
+        serde_json::from_str(line.trim()).map_or_else(
+            |_| self.next_event(), // Skip unparseable events
+            |event| Ok(Some(event)),
+        )
     }
 
     /// Get an iterator over events.
-    pub fn events(&mut self) -> EventIterator<'_> {
+    pub const fn events(&mut self) -> EventIterator<'_> {
         EventIterator { stream: self }
     }
 }
