@@ -202,6 +202,17 @@ pub fn calculate_hybrid_layout(
             .iter()
             .find(|w| window_matches_app(w, &app.command));
 
+        if let Some(window) = matching_window {
+            log::debug!(
+                "Matched pinned app '{}' (command: {}) to window '{}' (class: {}, address: {})",
+                app.name,
+                app.command,
+                window.title,
+                window.class,
+                window.address
+            );
+        }
+
         positions.push(IconPosition {
             x: current_x,
             y,

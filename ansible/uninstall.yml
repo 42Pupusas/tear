@@ -1,0 +1,53 @@
+---
+# Ansible playbook to uninstall niritear
+#
+# Usage:
+#   ansible-playbook ansible/uninstall.yml
+
+- name: Uninstall niritear dock
+  hosts: localhost
+  connection: local
+  become: false
+
+  vars:
+    install_dir: "{{ ansible_env.HOME }}/.local/bin"
+    systemd_user_dir: "{{ ansible_env.HOME }}/.config/systemd/user"
+
+  tasks:
+    - name: Stop niritear service if running
+      systemd:
+        name: niritear.service
+        state: stopped
+        scope: user
+      ignore_errors: true
+
+    - name: Disable niritear service
+      systemd:
+        name: niritear.service
+        enabled: false
+        scope: user
+      ignore_errors: true
+
+    - name: Remove systemd service file
+      file:
+        path: "{{ systemd_user_dir }}/niritear.service"
+        state: absent
+      register: service_removed
+
+    - name: Reload systemd user daemon
+      systemd:
+        daemon_reload: true
+        scope: user
+      when: service_removed.changed
+
+    - name: Remove niritear binary
+      file:
+        path: "{{ install_dir }}/niritear"
+        state: absent
+
+    - name: Display uninstall complete message
+      debug:
+        msg:
+          - "Niritear has been uninstalled"
+          - "Config directory preserved at: ~/.config/niritear"
+          - "To remove config: rm -rf ~/.config/niritear"

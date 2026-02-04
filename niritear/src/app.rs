@@ -488,18 +488,21 @@ impl DockApp {
 
             // Add indicator for active windows (both active type and pinned with windows)
             if icon.has_active_window {
-                // Draw a small dot at the bottom to indicate it's active
-                let dot_size = 4;
-                let dot_x = icon.x + (icon.width - dot_size) / 2;
-                let dot_y = icon.y + icon.height - dot_size - 2;
-                draw_rect(
+                debug!(
+                    "Drawing active indicator for: {} (type={:?}, address={:?})",
+                    icon.label, icon.icon_type, icon.window_address
+                );
+                // Draw a small circular dot at the bottom to indicate it's active
+                let dot_radius = 3;
+                let dot_center_x = icon.x + icon.width / 2;
+                let dot_center_y = icon.y + icon.height - dot_radius; // At bottom edge
+                draw_circle(
                     canvas,
                     self.width,
-                    dot_x,
-                    dot_y,
-                    dot_size,
-                    dot_size,
-                    0xFF_FF_FF_FF,
+                    dot_center_x,
+                    dot_center_y,
+                    dot_radius,
+                    0xCC_FF_FF_FF, // Semi-transparent white (80% opacity)
                 );
             }
         }
@@ -805,6 +808,45 @@ fn draw_rect(
             let offset = (row * stride + col * 4) as usize;
             if offset + 4 <= canvas.len() {
                 canvas[offset..offset + 4].copy_from_slice(&color_bytes);
+            }
+        }
+    }
+}
+
+/// Draw a filled circle in the canvas.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+fn draw_circle(
+    canvas: &mut [u8],
+    canvas_width: u32,
+    center_x: u32,
+    center_y: u32,
+    radius: u32,
+    color: u32,
+) {
+    let stride = canvas_width * 4;
+    let canvas_height = u32::try_from(canvas.len()).unwrap_or(0) / stride;
+    let color_bytes = color.to_ne_bytes();
+    let radius_f = radius as f32;
+    let radius_sq = radius_f * radius_f;
+
+    // Bounding box for the circle
+    let min_x = center_x.saturating_sub(radius);
+    let max_x = (center_x + radius).min(canvas_width);
+    let min_y = center_y.saturating_sub(radius);
+    let max_y = (center_y + radius).min(canvas_height);
+
+    for row in min_y..max_y {
+        for col in min_x..max_x {
+            // Check if point is inside circle using distance formula
+            let dx = (col as i32 - center_x as i32) as f32;
+            let dy = (row as i32 - center_y as i32) as f32;
+            let dist_sq = dx * dx + dy * dy;
+
+            if dist_sq <= radius_sq {
+                let offset = (row * stride + col * 4) as usize;
+                if offset + 4 <= canvas.len() {
+                    canvas[offset..offset + 4].copy_from_slice(&color_bytes);
+                }
             }
         }
     }

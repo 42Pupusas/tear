@@ -1,0 +1,135 @@
+---
+# Ansible playbook to install niritear as a systemd user service
+#
+# Usage:
+#   ansible-playbook ansible/install.yml
+
+- name: Install niritear dock
+  hosts: localhost
+  connection: local
+  become: false
+
+  vars:
+    niritear_repo: "{{ playbook_dir | dirname }}"
+    niritear_binary: "{{ niritear_repo }}/target/release/niritear"
+    install_dir: "{{ ansible_env.HOME }}/.local/bin"
+    config_dir: "{{ ansible_env.HOME }}/.config/niritear"
+    systemd_user_dir: "{{ ansible_env.HOME }}/.config/systemd/user"
+
+  tasks:
+    - name: Check if niritear binary exists
+      stat:
+        path: "{{ niritear_binary }}"
+      register: binary_check
+
+    - name: Build niritear if binary doesn't exist
+      command:
+        cmd: cargo build --release
+        chdir: "{{ niritear_repo }}"
+      when: not binary_check.stat.exists
+
+    - name: Ensure install directory exists
+      file:
+        path: "{{ install_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Stop niritear service if running (to allow binary update)
+      systemd:
+        name: niritear.service
+        state: stopped
+        scope: user
+      ignore_errors: true
+
+    - name: Install niritear binary
+      copy:
+        src: "{{ niritear_binary }}"
+        dest: "{{ install_dir }}/niritear"
+        mode: '0755'
+      register: binary_updated
+
+    - name: Ensure config directory exists
+      file:
+        path: "{{ config_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Check if config already exists
+      stat:
+        path: "{{ config_dir }}/config.toml"
+      register: config_check
+
+    - name: Create default config if not exists
+      copy:
+        content: |
+          # Niritear configuration
+          # See https://github.com/yourusername/niritear for documentation
+
+          [dock]
+          position = "bottom"
+          height = 58
+
+          [dock.style]
+          background = "#1e1e2eff"
+          icon_size = 43
+          padding = 20
+          spacing = 36
+
+          [[dock.pinned.apps]]
+          name = "Terminal"
+          command = "alacritty"
+          icon = "Alacritty"
+
+          [[dock.pinned.apps]]
+          name = "Browser"
+          command = "firefox"
+          icon = "firefox"
+        dest: "{{ config_dir }}/config.toml"
+        mode: '0644'
+      when: not config_check.stat.exists
+
+    - name: Ensure systemd user directory exists
+      file:
+        path: "{{ systemd_user_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Install systemd service file
+      copy:
+        src: "{{ niritear_repo }}/systemd/niritear.service"
+        dest: "{{ systemd_user_dir }}/niritear.service"
+        mode: '0644'
+      register: service_file
+
+    - name: Reload systemd user daemon
+      systemd:
+        daemon_reload: true
+        scope: user
+      when: service_file.changed
+
+    - name: Import Niri environment variables into systemd
+      shell: systemctl --user import-environment NIRI_SOCKET WAYLAND_DISPLAY XDG_RUNTIME_DIR
+      changed_when: false
+      ignore_errors: true
+
+    - name: Enable niritear service
+      systemd:
+        name: niritear.service
+        enabled: true
+        scope: user
+
+    - name: Start niritear service (will restart if already running)
+      systemd:
+        name: niritear.service
+        state: restarted
+        scope: user
+
+    - name: Display service status
+      command: systemctl --user status niritear.service --no-pager
+      register: status_output
+      changed_when: false
+      failed_when: false
+
+    - name: Show status
+      debug:
+        msg: "{{ status_output.stdout_lines }}"

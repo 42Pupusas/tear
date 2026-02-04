@@ -1,0 +1,25 @@
+[Unit]
+Description=Niritear - Wayland Dock for Niri
+Documentation=https://github.com/yourusername/niritear
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/niritear
+Restart=on-failure
+RestartSec=1s
+StartLimitBurst=3
+StartLimitIntervalSec=10s
+
+# Environment
+Environment=RUST_LOG=error
+
+# Security
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+NoNewPrivileges=true
+
+[Install]
+WantedBy=graphical-session.target
