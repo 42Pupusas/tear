@@ -6,3 +6,7 @@
 pub mod ipc;
 pub mod types;
 pub mod window;
+
+pub use ipc::{EventStream, IpcError};
+pub use types::{HyprlandEvent, Window};
+pub use window::WindowTracker;
