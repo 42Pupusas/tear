@@ -226,10 +226,13 @@ impl IconCache {
         // Read SVG file
         let svg_data = std::fs::read(path)?;
 
-        // Parse SVG with minimal font database to reduce memory
-        let mut opts = usvg::Options::default();
-        opts.fontdb_mut().set_serif_family("sans-serif");
-        opts.fontdb_mut().set_sans_serif_family("sans-serif");
+        // Parse SVG with empty font database (icons don't need text rendering)
+        // This prevents loading system fonts and saves ~4-5MB of memory
+        let fontdb = resvg::usvg::fontdb::Database::new();
+        let opts = usvg::Options {
+            fontdb: std::sync::Arc::new(fontdb),
+            ..Default::default()
+        };
 
         let tree = usvg::Tree::from_data(&svg_data, &opts)
             .map_err(|e| IconError::Image(image::ImageError::Decoding(
