@@ -1,0 +1,13 @@
+[package]
+name = "hyprtear"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+tear-config = { path = "../tear-config" }
+tear-wayland = { path = "../tear-wayland" }
+tear-hyprland = { path = "../tear-hyprland" }
+calloop.workspace = true
+memmap2 = "0.9"

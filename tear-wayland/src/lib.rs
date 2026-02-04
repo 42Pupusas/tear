@@ -1,0 +1,8 @@
+//! Wayland layer shell abstractions for tear dock.
+//!
+//! This crate provides low-level Wayland integration using smithay-client-toolkit,
+//! including layer shell surface management, SHM buffer allocation, and pointer events.
+
+pub mod buffer;
+pub mod pointer;
+pub mod surface;
