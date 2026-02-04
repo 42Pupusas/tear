@@ -12,6 +12,8 @@ workspace = true
 tear-config = { path = "../tear-config" }
 tear-wayland = { path = "../tear-wayland" }
 tear-hyprland = { path = "../tear-hyprland" }
+smithay-client-toolkit = "0.19"
+wayland-client = "0.31"
 calloop.workspace = true
 memmap2.workspace = true
 dirs = "5.0"

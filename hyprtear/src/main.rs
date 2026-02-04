@@ -2,35 +2,42 @@
 //!
 //! Main entry point for the dock application.
 
+use std::process;
 use tear_config::Config;
+
+mod app;
+
+use app::DockApp;
 
 fn main() {
     // Load configuration
     let config = load_config();
 
-    // Print startup message
     println!("Starting hyprtear dock...");
     println!("Position: {:?}", config.dock.position);
     println!("Height: {}px", config.dock.height);
-    println!("Auto-hide: {}", config.dock.auto_hide);
+    println!("Background: {}", config.dock.style.background);
 
-    // TODO: Initialize Wayland connection
-    // TODO: Create layer shell surface
-    // TODO: Set up event loop
-    // TODO: Connect to Hyprland IPC
+    // Run the dock application
+    if let Err(e) = run_dock(config) {
+        eprintln!("Error running dock: {e}");
+        process::exit(1);
+    }
+}
 
-    println!("Dock initialized successfully!");
+/// Run the dock application.
+fn run_dock(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+    DockApp::run(config)
 }
 
 /// Load configuration from default location or use defaults.
 fn load_config() -> Config {
     // Try to load from ~/.config/hyprtear/config.toml
-    let config_path = dirs::config_dir()
-        .map(|mut p| {
-            p.push("hyprtear");
-            p.push("config.toml");
-            p
-        });
+    let config_path = dirs::config_dir().map(|mut p| {
+        p.push("hyprtear");
+        p.push("config.toml");
+        p
+    });
 
     if let Some(path) = config_path {
         if path.exists() {
