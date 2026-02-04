@@ -16,3 +16,6 @@ wayland-protocols = "0.32"
 wayland-protocols-wlr = "0.3"
 calloop.workspace = true
 thiserror.workspace = true
+memmap2.workspace = true
+rustix = { version = "0.38", features = ["fs", "mm"] }
+libc = "0.2"
