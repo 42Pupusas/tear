@@ -324,11 +324,16 @@ impl DockApp {
 
     /// Show the dock with animation.
     fn show_dock(&mut self) {
-        if self.dock_visible || self.animating_to_visible {
+        if self.dock_visible {
+            println!("  [show_dock] Already visible, skipping");
+            return;
+        }
+        if self.animating_to_visible {
+            println!("  [show_dock] Already animating to visible, skipping");
             return;
         }
 
-        println!("✓ Starting show animation");
+        println!("✓ [show_dock] Starting show animation");
         self.animating_to_visible = true;
         self.start_animation();
     }
@@ -669,34 +674,41 @@ impl PointerHandler for DockApp {
             let is_trigger = self.trigger_surface.as_ref()
                 .map_or(false, |t| &event.surface == t.wl_surface());
 
+            let surface_name = if is_trigger { "TRIGGER" } else { "DOCK" };
+
             match event.kind {
                 Enter { .. } => {
-                    if is_trigger {
-                        // Only show if we've left the trigger zone since last hide
+                    println!("[ENTER] {} | dock_visible={} just_hidden={} animating_to_visible={}",
+                        surface_name, self.dock_visible, self.just_hidden, self.animating_to_visible);
+
+                    if is_trigger || (!self.dock_visible && !is_trigger) {
+                        // Trigger surface OR hidden dock surface should both trigger show
                         if !self.just_hidden {
-                            println!("✓ Pointer hit trigger zone - showing dock");
+                            println!("  → Calling show_dock()");
                             self.show_dock();
                         } else {
-                            println!("  Ignoring trigger (waiting for pointer to leave first)");
+                            println!("  → Ignoring (just_hidden=true)");
                         }
                     } else {
-                        println!("Pointer entered main dock");
-                        // Cancel hide timer if entering main dock
+                        // Visible dock - cancel hide timer if entering
                         if let Some(token) = self.hide_timer.take() {
                             self.loop_handle.remove(token);
-                            println!("  Hide timer cancelled");
+                            println!("  → Hide timer cancelled");
                         }
                     }
                 }
                 Leave { .. } => {
+                    println!("[LEAVE] {} | dock_visible={} just_hidden={}",
+                        surface_name, self.dock_visible, self.just_hidden);
+
                     if is_trigger {
                         // Clear the just_hidden flag when leaving trigger zone
                         if self.just_hidden {
                             self.just_hidden = false;
-                            println!("  Pointer left trigger zone (ready to show again)");
+                            println!("  → Cleared just_hidden flag");
                         }
                     } else if self.config.dock.auto_hide && self.dock_visible {
-                        println!("Pointer left dock - starting hide timer");
+                        println!("  → Starting hide timer");
                         self.start_hide_timer();
                     }
 
