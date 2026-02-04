@@ -402,7 +402,14 @@ impl DockApp {
                 IconType::Active => generate_active_window_color(icon.index),
             };
 
-            // Apply hover effect
+            // Determine brightness based on hover state
+            let brightness = if hovered == Some(idx) {
+                hover_brightness
+            } else {
+                1.0
+            };
+
+            // Apply hover effect to fallback color
             if hovered == Some(idx) {
                 color = apply_brightness(color, hover_brightness);
             }
@@ -410,8 +417,8 @@ impl DockApp {
             // Try to load and draw icon, fall back to colored square
             let icon_drawn = if let Some(name) = &icon_names[idx] {
                 if let Some(rgba_data) = self.icon_cache.load_icon(name) {
-                    // Draw icon with transparent background (no colored square)
-                    draw_icon(canvas, self.width, icon.x, icon.y, icon.width, &rgba_data, 0x0000_0000);
+                    // Draw icon with transparent background and brightness effect
+                    draw_icon(canvas, self.width, icon.x, icon.y, icon.width, &rgba_data, 0x0000_0000, brightness);
                     true
                 } else {
                     false
@@ -692,6 +699,7 @@ fn draw_rect(
 /// * `size` - Size of the icon in pixels (icons are square)
 /// * `rgba_data` - RGBA pixel data (4 bytes per pixel: R, G, B, A)
 /// * `background_color` - Background color for alpha blending (ARGB format)
+/// * `brightness` - Brightness multiplier (1.0 = normal, >1.0 = brighter)
 #[allow(clippy::cast_possible_truncation)]
 fn draw_icon(
     canvas: &mut [u8],
@@ -701,6 +709,7 @@ fn draw_icon(
     size: u32,
     rgba_data: &[u8],
     background_color: u32,
+    brightness: f32,
 ) {
     // Extract background color components
     let bg_a = ((background_color >> 24) & 0xFF) as f32 / 255.0;
@@ -716,10 +725,10 @@ fn draw_icon(
                 continue;
             }
 
-            // Read RGBA components
-            let r = rgba_data[src_offset] as f32;
-            let g = rgba_data[src_offset + 1] as f32;
-            let b = rgba_data[src_offset + 2] as f32;
+            // Read RGBA components and apply brightness
+            let r = (rgba_data[src_offset] as f32 * brightness).min(255.0);
+            let g = (rgba_data[src_offset + 1] as f32 * brightness).min(255.0);
+            let b = (rgba_data[src_offset + 2] as f32 * brightness).min(255.0);
             let a = rgba_data[src_offset + 3] as f32 / 255.0;
 
             // Alpha blend with background
