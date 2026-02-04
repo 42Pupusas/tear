@@ -2,6 +2,7 @@
 //!
 //! Main entry point for the dock application.
 
+use log::{debug, error, info};
 use std::process;
 use tear_config::Config;
 
@@ -10,17 +11,26 @@ mod app;
 use app::DockApp;
 
 fn main() {
+    // Initialize logger
+    // In production (release builds): only errors
+    // In debug: everything
+    #[cfg(debug_assertions)]
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("debug")).init();
+
+    #[cfg(not(debug_assertions))]
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error")).init();
+
     // Load configuration
     let config = load_config();
 
-    println!("Starting niritear dock...");
-    println!("Position: {:?}", config.dock.position);
-    println!("Height: {}px", config.dock.height);
-    println!("Background: {}", config.dock.style.background);
+    info!("Starting niritear dock...");
+    debug!("Position: {:?}", config.dock.position);
+    debug!("Height: {}px", config.dock.height);
+    debug!("Background: {}", config.dock.style.background);
 
     // Run the dock application
     if let Err(e) = run_dock(config) {
-        eprintln!("Error running dock: {e}");
+        error!("Error running dock: {e}");
         process::exit(1);
     }
 }
@@ -43,18 +53,18 @@ fn load_config() -> Config {
         if path.exists() {
             match Config::from_file(&path) {
                 Ok(config) => {
-                    println!("Loaded config from: {}", path.display());
+                    info!("Loaded config from: {}", path.display());
                     return config;
                 }
                 Err(e) => {
-                    eprintln!("Failed to load config from {}: {}", path.display(), e);
-                    eprintln!("Using default configuration.");
+                    error!("Failed to load config from {}: {}", path.display(), e);
+                    info!("Using default configuration.");
                 }
             }
         }
     }
 
     // Use default config
-    println!("Using default configuration.");
+    info!("Using default configuration.");
     Config::default()
 }

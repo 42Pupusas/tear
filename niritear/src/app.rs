@@ -1,6 +1,7 @@
 //! Main dock application logic.
 
 use calloop::{timer::Timer, EventLoop, LoopHandle, RegistrationToken};
+use log::{debug, error, info};
 use niritear::icons::IconCache;
 use niritear::layout::{calculate_hybrid_layout, find_icon_at_point, IconPosition, IconType, Window};
 use std::sync::{Arc, Mutex};
@@ -100,16 +101,16 @@ impl DockApp {
             Ok(initial_windows) => {
                 let mut windows_lock = windows.lock().unwrap();
                 *windows_lock = initial_windows.iter().map(Window::from_niri).collect();
-                println!("✓ Loaded {} initial windows", windows_lock.len());
+                info!("✓ Loaded {} initial windows", windows_lock.len());
             }
             Err(e) => {
-                eprintln!("Failed to get initial windows: {e}");
+                error!("Failed to get initial windows: {e}");
             }
         }
 
         // Start listening for events
         let mut stream = EventStream::connect()?;
-        println!("✓ Connected to Niri event stream");
+        info!("✓ Connected to Niri event stream");
 
         for event in stream.events() {
             let event = event?;
@@ -118,23 +119,23 @@ impl DockApp {
             match event {
                 NiriEvent::WindowsChanged { windows: new_windows } => {
                     *windows_lock = new_windows.iter().map(Window::from_niri).collect();
-                    println!("  Windows changed: {} total", windows_lock.len());
+                    debug!("  Windows changed: {} total", windows_lock.len());
                 }
                 NiriEvent::WindowOpenedOrChanged { window } => {
                     // Update or add window
                     if let Some(existing) = windows_lock.iter_mut().find(|w| w.address == window.id.to_string()) {
                         *existing = Window::from_niri(&window);
-                        println!("  Window updated: {}", window.title.as_deref().unwrap_or("(no title)"));
+                        debug!("  Window updated: {}", window.title.as_deref().unwrap_or("(no title)"));
                     } else {
                         windows_lock.push(Window::from_niri(&window));
-                        println!("  Window opened: {}", window.title.as_deref().unwrap_or("(no title)"));
+                        debug!("  Window opened: {}", window.title.as_deref().unwrap_or("(no title)"));
                     }
                 }
                 NiriEvent::WindowClosed { id } => {
                     let before_count = windows_lock.len();
                     windows_lock.retain(|w| w.address != id.to_string());
                     if windows_lock.len() < before_count {
-                        println!("  Window closed: {id}");
+                        debug!("  Window closed: {id}");
                     }
                 }
                 _ => {}
@@ -176,10 +177,10 @@ impl DockApp {
         let windows = Arc::clone(&active_windows);
         std::thread::spawn(move || {
             if let Err(e) = Self::run_niri_ipc(windows) {
-                eprintln!("Niri IPC error: {e}");
+                error!("Niri IPC error: {e}");
             }
         });
-        println!("✓ Niri IPC listener started");
+        info!("✓ Niri IPC listener started");
 
         let mut app = Self {
             config,
@@ -232,7 +233,7 @@ impl DockApp {
             trigger_layer.commit();
 
             app.trigger_surface = Some(trigger_layer);
-            println!("✓ Trigger zone created (2px at bottom edge)");
+            info!("✓ Trigger zone created (2px at bottom edge)");
         }
 
         // Create main dock surface
@@ -253,18 +254,18 @@ impl DockApp {
             // Start hidden (1px to avoid protocol error)
             layer_surface.set_exclusive_zone(0);
             layer_surface.set_size(0, 1);
-            println!("✓ Dock starting hidden (auto-hide enabled)");
+            info!("✓ Dock starting hidden (auto-hide enabled)");
         } else {
             // Start visible
             layer_surface.set_exclusive_zone(i32::try_from(height).unwrap_or(64));
             layer_surface.set_size(0, height);
-            println!("✓ Dock starting visible (auto-hide disabled)");
+            info!("✓ Dock starting visible (auto-hide disabled)");
         }
 
         layer_surface.commit();
         app.layer_surface = Some(layer_surface);
 
-        println!("Dock initialized, entering event loop...");
+        info!("Dock initialized, entering event loop...");
 
         // Hybrid event loop: dispatch Wayland events then calloop
         let mut event_queue = event_queue;
@@ -275,7 +276,7 @@ impl DockApp {
             // Draw trigger surface if configured and not yet drawn
             if app.trigger_configured && app.trigger_pool.is_none() {
                 if let Err(e) = app.draw_trigger() {
-                    eprintln!("Error drawing trigger: {e}");
+                    error!("Error drawing trigger: {e}");
                 }
             }
 
@@ -292,9 +293,9 @@ impl DockApp {
 
                 // Check if window IDs changed (not just count)
                 if current_ids != app.last_window_ids {
-                    println!("  [REDRAW] Window list changed!");
-                    println!("    Old IDs: {:?}", app.last_window_ids);
-                    println!("    New IDs: {:?}", current_ids);
+                    debug!("  [REDRAW] Window list changed!");
+                    debug!("    Old IDs: {:?}", app.last_window_ids);
+                    debug!("    New IDs: {:?}", current_ids);
                     app.last_window_ids = current_ids;
 
                     // Recalculate layout with updated windows
@@ -310,7 +311,7 @@ impl DockApp {
 
                     // Trigger redraw
                     if let Err(e) = app.draw() {
-                        eprintln!("Error drawing after window change: {e}");
+                        error!("Error drawing after window change: {e}");
                     }
                 }
             }
@@ -462,7 +463,7 @@ impl DockApp {
         surface.damage_buffer(0, 0, width_i32, height_i32);
         surface.commit();
 
-        println!("✓ Dock drawn: {}x{}", self.width, self.height);
+        info!("✓ Dock drawn: {}x{}", self.width, self.height);
 
         Ok(())
     }
@@ -503,7 +504,7 @@ impl DockApp {
         surface.damage_buffer(0, 0, width_i32, 2);
         surface.commit();
 
-        println!("✓ Trigger surface drawn (invisible 2px strip)");
+        info!("✓ Trigger surface drawn (invisible 2px strip)");
 
         Ok(())
     }
@@ -515,17 +516,17 @@ impl DockApp {
                 IconType::Pinned => {
                     // If this pinned app has an active window, focus it instead of launching
                     if let Some(address) = &icon.window_address {
-                        println!("Focusing window for pinned app: {}", icon.label);
+                        debug!("Focusing window for pinned app: {}", icon.label);
 
                         if let Err(e) = std::process::Command::new("niri")
                             .args(["msg", "action", "focus-window", "--id", address])
                             .spawn()
                         {
-                            eprintln!("Failed to focus window: {e}");
+                            error!("Failed to focus window: {e}");
                         }
                     } else if let Some(app) = self.config.dock.pinned.apps.get(icon.index) {
                         // No active window, launch the application
-                        println!("Launching: {} ({})", app.name, app.command);
+                        info!("Launching: {} ({})", app.name, app.command);
 
                         // Use setsid to create a new session and detach from dock
                         if let Err(e) = std::process::Command::new("sh")
@@ -533,20 +534,20 @@ impl DockApp {
                             .arg(&format!("setsid -f {}", app.command))
                             .spawn()
                         {
-                            eprintln!("Failed to launch {}: {e}", app.command);
+                            error!("Failed to launch {}: {e}", app.command);
                         }
                     }
                 }
                 IconType::Active => {
                     // Focus active window via Niri
                     if let Some(address) = &icon.window_address {
-                        println!("Focusing window: {}", icon.label);
+                        debug!("Focusing window: {}", icon.label);
 
                         if let Err(e) = std::process::Command::new("niri")
                             .args(["msg", "action", "focus-window", "--id", address])
                             .spawn()
                         {
-                            eprintln!("Failed to focus window: {e}");
+                            error!("Failed to focus window: {e}");
                         }
                     }
                 }
@@ -635,12 +636,12 @@ impl DockApp {
 
         let timer = Timer::from_duration(delay);
         if let Ok(token) = self.loop_handle.insert_source(timer, |_, _, app| {
-            println!("✓ Hide timer fired");
+            info!("✓ Hide timer fired");
             app.on_hide_timer_expired();
             calloop::timer::TimeoutAction::Drop
         }) {
             self.hide_timer = Some(token);
-            println!("  Hide timer started ({} ms)", self.config.dock.hide_delay_ms);
+            debug!("  Hide timer started ({} ms)", self.config.dock.hide_delay_ms);
         }
     }
 
@@ -669,16 +670,16 @@ impl DockApp {
 
         match self.dock_state {
             DockState::Hidden => {
-                println!("  STATE: Hidden → Showing");
+                debug!("  STATE: Hidden → Showing");
                 self.dock_state = DockState::Showing;
                 self.start_animation();
             }
             DockState::WaitingToHide => {
-                println!("  STATE: WaitingToHide → Visible");
+                debug!("  STATE: WaitingToHide → Visible");
                 self.dock_state = DockState::Visible;
             }
             DockState::Hiding => {
-                println!("  STATE: Hiding → Showing");
+                debug!("  STATE: Hiding → Showing");
                 self.dock_state = DockState::Showing;
             }
             _ => {}
@@ -695,7 +696,7 @@ impl DockApp {
         if !self.pointer_on_trigger && !self.pointer_on_dock {
             match self.dock_state {
                 DockState::Visible if self.config.dock.auto_hide => {
-                    println!("  STATE: Visible → WaitingToHide");
+                    debug!("  STATE: Visible → WaitingToHide");
                     self.dock_state = DockState::WaitingToHide;
                     self.start_hide_timer();
                 }
@@ -706,25 +707,25 @@ impl DockApp {
 
     fn on_hide_timer_expired(&mut self) {
         if matches!(self.dock_state, DockState::WaitingToHide) {
-            println!("  STATE: WaitingToHide → Hiding");
+            debug!("  STATE: WaitingToHide → Hiding");
             self.dock_state = DockState::Hiding;
             self.start_animation();
         }
     }
 
     fn on_animation_complete_showing(&mut self) {
-        println!("  STATE: Showing → Visible");
+        debug!("  STATE: Showing → Visible");
         self.dock_state = DockState::Visible;
 
         if !self.pointer_on_trigger && !self.pointer_on_dock && self.config.dock.auto_hide {
-            println!("  STATE: Visible → WaitingToHide");
+            debug!("  STATE: Visible → WaitingToHide");
             self.dock_state = DockState::WaitingToHide;
             self.start_hide_timer();
         }
     }
 
     fn on_animation_complete_hiding(&mut self) {
-        println!("  STATE: Hiding → Hidden");
+        debug!("  STATE: Hiding → Hidden");
         self.dock_state = DockState::Hidden;
     }
 
@@ -952,7 +953,7 @@ impl OutputHandler for DockApp {
 
 impl LayerShellHandler for DockApp {
     fn closed(&mut self, _conn: &Connection, _qh: &QueueHandle<Self>, _layer: &LayerSurface) {
-        println!("Layer surface closed");
+        debug!("Layer surface closed");
     }
 
     fn configure(
@@ -970,7 +971,7 @@ impl LayerShellHandler for DockApp {
         if is_trigger {
             // Trigger surface configured
             self.trigger_configured = true;
-            println!("✓ Trigger surface configured: {}x{}", configure.new_size.0, configure.new_size.1);
+            info!("✓ Trigger surface configured: {}x{}", configure.new_size.0, configure.new_size.1);
         } else {
             // Main dock surface configured
             self.width = configure.new_size.0;
@@ -989,8 +990,8 @@ impl LayerShellHandler for DockApp {
                     &active_windows,
                 );
 
-                println!("✓ Configured: {}x{}", self.width, self.height);
-                println!("  {} icons positioned ({} pinned, {} active)",
+                info!("✓ Configured: {}x{}", self.width, self.height);
+                debug!("  {} icons positioned ({} pinned, {} active)",
                     self.icon_positions.len(),
                     self.config.dock.pinned.apps.len(),
                     active_windows.len()
@@ -1021,7 +1022,7 @@ impl SeatHandler for DockApp {
         capability: Capability,
     ) {
         if capability == Capability::Pointer {
-            println!("✓ Pointer capability available");
+            info!("✓ Pointer capability available");
             let _ = self.seat_state.get_pointer(qh, &seat);
         }
     }
@@ -1034,7 +1035,7 @@ impl SeatHandler for DockApp {
         capability: Capability,
     ) {
         if capability == Capability::Pointer {
-            println!("Pointer capability removed");
+            debug!("Pointer capability removed");
         }
     }
 
@@ -1063,12 +1064,12 @@ impl PointerHandler for DockApp {
 
             match event.kind {
                 Enter { .. } => {
-                    println!("[ENTER] {} | state={:?} ptr_trigger={} ptr_dock={}",
+                    debug!("[ENTER] {} | state={:?} ptr_trigger={} ptr_dock={}",
                         surface_name, self.dock_state, self.pointer_on_trigger, self.pointer_on_dock);
                     self.on_pointer_enter(is_trigger);
                 }
                 Leave { .. } => {
-                    println!("[LEAVE] {} | state={:?} ptr_trigger={} ptr_dock={}",
+                    debug!("[LEAVE] {} | state={:?} ptr_trigger={} ptr_dock={}",
                         surface_name, self.dock_state, self.pointer_on_trigger, self.pointer_on_dock);
                     self.on_pointer_leave(is_trigger);
 
@@ -1104,7 +1105,7 @@ impl PointerHandler for DockApp {
 
         if needs_redraw && self.is_visible() {
             if let Err(e) = self.draw() {
-                eprintln!("Error drawing: {e}");
+                error!("Error drawing: {e}");
             }
         }
     }

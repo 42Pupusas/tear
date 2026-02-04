@@ -2,6 +2,7 @@
 
 use freedesktop_icons::lookup;
 use image::imageops::FilterType;
+use log::warn;
 use lru::LruCache;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -72,7 +73,7 @@ impl IconCache {
             }
             Err(e) => {
                 // Log error only once per icon
-                eprintln!("Failed to load icon '{}': {}", name, e);
+                warn!("Failed to load icon '{}': {}", name, e);
                 // Mark as failed to avoid repeated error messages
                 self.failed_icons.insert(name.to_string());
                 None
