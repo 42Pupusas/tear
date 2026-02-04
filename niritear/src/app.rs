@@ -66,6 +66,8 @@ pub struct DockApp {
     current_anim_height: u32,
     animating_to_visible: bool,
     active_windows: Arc<Mutex<Vec<Window>>>,
+    last_window_count: usize,
+    refresh_timer: Option<RegistrationToken>,
 }
 
 impl DockApp {
@@ -73,11 +75,24 @@ impl DockApp {
     fn run_niri_ipc(
         windows: Arc<Mutex<Vec<Window>>>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        use tear_niri::ipc::EventStream;
+        use tear_niri::ipc::{get_windows, EventStream};
         use tear_niri::NiriEvent;
 
+        // Fetch initial window list
+        match get_windows() {
+            Ok(initial_windows) => {
+                let mut windows_lock = windows.lock().unwrap();
+                *windows_lock = initial_windows.iter().map(Window::from_niri).collect();
+                println!("✓ Loaded {} initial windows", windows_lock.len());
+            }
+            Err(e) => {
+                eprintln!("Failed to get initial windows: {e}");
+            }
+        }
+
+        // Start listening for events
         let mut stream = EventStream::connect()?;
-        println!("✓ Connected to Niri IPC");
+        println!("✓ Connected to Niri event stream");
 
         for event in stream.events() {
             let event = event?;
@@ -86,17 +101,24 @@ impl DockApp {
             match event {
                 NiriEvent::WindowsChanged { windows: new_windows } => {
                     *windows_lock = new_windows.iter().map(Window::from_niri).collect();
+                    println!("  Windows changed: {} total", windows_lock.len());
                 }
                 NiriEvent::WindowOpenedOrChanged { window } => {
                     // Update or add window
                     if let Some(existing) = windows_lock.iter_mut().find(|w| w.address == window.id.to_string()) {
                         *existing = Window::from_niri(&window);
+                        println!("  Window updated: {}", window.title.as_deref().unwrap_or("(no title)"));
                     } else {
                         windows_lock.push(Window::from_niri(&window));
+                        println!("  Window opened: {}", window.title.as_deref().unwrap_or("(no title)"));
                     }
                 }
                 NiriEvent::WindowClosed { id } => {
+                    let before_count = windows_lock.len();
                     windows_lock.retain(|w| w.address != id.to_string());
+                    if windows_lock.len() < before_count {
+                        println!("  Window closed: {id}");
+                    }
                 }
                 _ => {}
             }
@@ -166,6 +188,8 @@ impl DockApp {
             current_anim_height: if auto_hide { 1 } else { height },
             animating_to_visible: false,
             active_windows,
+            last_window_count: 0,
+            refresh_timer: None,
         };
 
         // Create trigger surface (thin strip at bottom edge)
@@ -237,6 +261,28 @@ impl DockApp {
             if app.configured {
                 app.draw()?;
                 app.configured = false;
+            }
+
+            // Check if window list changed and trigger redraw
+            if app.dock_visible {
+                let current_count = app.active_windows.lock().unwrap().len();
+                if current_count != app.last_window_count {
+                    app.last_window_count = current_count;
+
+                    // Recalculate layout with updated windows
+                    let active_windows: Vec<_> = app.active_windows.lock().unwrap().clone();
+                    app.icon_positions = calculate_hybrid_layout(
+                        &app.config,
+                        app.width,
+                        app.height,
+                        &active_windows,
+                    );
+
+                    // Trigger redraw
+                    if let Err(e) = app.draw() {
+                        eprintln!("Error drawing after window change: {e}");
+                    }
+                }
             }
 
             // Flush Wayland requests to compositor

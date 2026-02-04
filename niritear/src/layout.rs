@@ -189,12 +189,14 @@ pub fn point_in_icon(icon: &IconPosition, x: f64, y: f64) -> bool {
 }
 
 /// Find which icon (if any) contains the given point.
+/// Returns the index in the icons array (not the icon's internal index field).
 #[must_use]
 pub fn find_icon_at_point(icons: &[IconPosition], x: f64, y: f64) -> Option<usize> {
     icons
         .iter()
-        .find(|icon| point_in_icon(icon, x, y))
-        .map(|icon| icon.index)
+        .enumerate()
+        .find(|(_, icon)| point_in_icon(icon, x, y))
+        .map(|(idx, _)| idx)
 }
 
 #[cfg(test)]
