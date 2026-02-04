@@ -1,5 +1,6 @@
 //! Main dock application logic.
 
+use hyprtear::layout::{calculate_layout, IconPosition};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_layer, delegate_output, delegate_registry, delegate_shm,
@@ -37,6 +38,7 @@ pub struct DockApp {
     width: u32,
     height: u32,
     configured: bool,
+    icon_positions: Vec<IconPosition>,
 }
 
 impl DockApp {
@@ -66,6 +68,7 @@ impl DockApp {
             width: 0,
             height,
             configured: false,
+            icon_positions: Vec::new(),
         };
 
         // Create the surface
@@ -142,6 +145,13 @@ impl DockApp {
             pixel.copy_from_slice(&bytes);
         }
 
+        // Draw placeholder icons
+        let icon_positions = self.icon_positions.clone();
+        for icon in &icon_positions {
+            let color = generate_icon_color(icon.index);
+            draw_rect(canvas, self.width, icon.x, icon.y, icon.width, icon.height, color);
+        }
+
         // Attach buffer to surface
         buffer.attach_to(surface)?;
         surface.damage_buffer(0, 0, width_i32, height_i32);
@@ -151,6 +161,54 @@ impl DockApp {
 
         Ok(())
     }
+
+}
+
+/// Draw a filled rectangle in the canvas.
+fn draw_rect(
+    canvas: &mut [u8],
+    canvas_width: u32,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    color: u32,
+) {
+    let stride = canvas_width * 4;
+    let canvas_height = u32::try_from(canvas.len()).unwrap_or(0) / stride;
+    let color_bytes = color.to_ne_bytes();
+
+    for row in y..y + height {
+        if row >= canvas_height {
+            break;
+        }
+        for col in x..x + width {
+            if col >= canvas_width {
+                break;
+            }
+            let offset = (row * stride + col * 4) as usize;
+            if offset + 4 <= canvas.len() {
+                canvas[offset..offset + 4].copy_from_slice(&color_bytes);
+            }
+        }
+    }
+}
+
+/// Generate a distinct color for each icon based on its index.
+#[must_use]
+const fn generate_icon_color(index: usize) -> u32 {
+    // Predefined colors for first few icons (ARGB format)
+    const COLORS: &[u32] = &[
+        0xFF_5E_81_AC, // Blue
+        0xFF_A3_BE_8C, // Green
+        0xFF_EB_CB_8B, // Yellow
+        0xFF_D0_87_70, // Orange
+        0xFF_B4_8E_AD, // Purple
+        0xFF_88_C0_D0, // Cyan
+    ];
+
+    // Use predefined colors, cycling if needed
+    COLORS[index % COLORS.len()]
 }
 
 // Implement required handlers
@@ -248,7 +306,11 @@ impl LayerShellHandler for DockApp {
         self.height = configure.new_size.1.max(self.config.dock.height);
         self.configured = true;
 
+        // Recalculate icon layout
+        self.icon_positions = calculate_layout(&self.config, self.width, self.height);
+
         println!("✓ Configured: {}x{}", self.width, self.height);
+        println!("  {} icons positioned", self.icon_positions.len());
     }
 }
 
