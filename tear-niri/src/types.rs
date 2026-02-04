@@ -37,7 +37,7 @@ impl Window {
 
 /// Niri event stream events.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "kebab-case")]
+#[serde(rename_all = "PascalCase")]
 pub enum NiriEvent {
     /// Windows list changed.
     WindowsChanged { windows: Vec<Window> },
@@ -48,12 +48,20 @@ pub enum NiriEvent {
     /// Window focus changed.
     WindowFocusChanged { id: Option<u64> },
     /// Workspaces changed.
-    WorkspacesChanged,
+    #[serde(rename_all = "camelCase")]
+    WorkspacesChanged { workspaces: serde_json::Value },
     /// Keyboard layouts changed.
-    KeyboardLayoutsChanged,
-    /// Other events we don't handle yet.
-    #[serde(other)]
-    Unknown,
+    #[serde(rename_all = "camelCase")]
+    KeyboardLayoutsChanged { keyboard_layouts: serde_json::Value },
+    /// Overview opened or closed.
+    #[serde(rename_all = "camelCase")]
+    OverviewOpenedOrClosed { is_open: bool },
+    /// Config loaded.
+    #[serde(rename_all = "camelCase")]
+    ConfigLoaded { failed: bool },
+    /// Casts changed.
+    #[serde(rename_all = "camelCase")]
+    CastsChanged { casts: serde_json::Value },
 }
 
 #[cfg(test)]

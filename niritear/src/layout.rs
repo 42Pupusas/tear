@@ -64,8 +64,10 @@ pub struct IconPosition {
     pub label: String,
     /// Type of icon (pinned or active).
     pub icon_type: IconType,
-    /// Window address (for active windows).
+    /// Window address (for active windows or pinned apps with active windows).
     pub window_address: Option<String>,
+    /// Whether this icon has active windows (for pinned apps).
+    pub has_active_window: bool,
 }
 
 /// Calculate icon positions for the dock layout.
@@ -101,6 +103,7 @@ pub fn calculate_layout(config: &Config, dock_width: u32, dock_height: u32) -> V
             label: app.name.clone(),
             icon_type: IconType::Pinned,
             window_address: None,
+            has_active_window: false,
         });
 
         // Move to next icon position
@@ -110,7 +113,69 @@ pub fn calculate_layout(config: &Config, dock_width: u32, dock_height: u32) -> V
     positions
 }
 
+/// Extract executable name from a command string.
+fn extract_executable(command: &str) -> String {
+    let parts: Vec<&str> = command.split_whitespace().collect();
+
+    // Handle "flatpak run com.app.Name"
+    if parts.len() >= 3 && parts[0] == "flatpak" && parts[1] == "run" {
+        // Use the flatpak app ID (e.g., "com.mattermost.Desktop")
+        return parts[2].to_lowercase();
+    }
+
+    // Handle "setsid -f command" (skip setsid wrapper)
+    if parts.len() >= 3 && parts[0] == "setsid" && parts[1] == "-f" {
+        return extract_executable(&parts[2..].join(" "));
+    }
+
+    // Get the first part (the executable)
+    let exe = parts.first().unwrap_or(&"");
+
+    // Strip path and get just the filename
+    let exe_name = exe.split('/').last().unwrap_or(exe);
+
+    // Remove file extension if it's an AppImage
+    exe_name.trim_end_matches(".AppImage").to_lowercase()
+}
+
+/// Check if a window matches a pinned app by command.
+fn window_matches_app(window: &Window, command: &str) -> bool {
+    let window_class = window.class.to_lowercase();
+    let exe = extract_executable(command);
+
+    // Normalize strings: remove hyphens and dots for comparison
+    let normalize = |s: &str| s.replace('-', "").replace('.', "");
+    let normalized_class = normalize(&window_class);
+    let normalized_exe = normalize(&exe);
+
+    // Direct match (normalized)
+    if normalized_class == normalized_exe {
+        return true;
+    }
+
+    // For app IDs like "com.system76.CosmicFiles", check if any part matches
+    // Split by dots and check each part
+    let class_parts: Vec<&str> = window_class.split('.').collect();
+    for part in &class_parts {
+        let normalized_part = normalize(part);
+        if !normalized_part.is_empty() && normalized_part == normalized_exe {
+            return true;
+        }
+    }
+
+    // Check if normalized window class contains normalized executable name
+    if normalized_class.contains(&normalized_exe) || normalized_exe.contains(&normalized_class) {
+        // Only match if the substring is reasonably long (avoid false matches)
+        if normalized_exe.len() >= 4 {
+            return true;
+        }
+    }
+
+    false
+}
+
 /// Calculate icon positions including both pinned apps and active windows.
+/// Deduplicates by matching active windows to pinned apps.
 #[must_use]
 pub fn calculate_hybrid_layout(
     config: &Config,
@@ -126,11 +191,14 @@ pub fn calculate_hybrid_layout(
     let mut current_x = padding;
     let y = (dock_height.saturating_sub(icon_size)) / 2;
 
-    // Add pinned apps first
+    // Add pinned apps first, checking if they have active windows
     for (index, app) in config.dock.pinned.apps.iter().enumerate() {
         if current_x + icon_size + padding > dock_width {
             break;
         }
+
+        // Find the first matching window for this pinned app
+        let matching_window = active_windows.iter().find(|w| window_matches_app(w, &app.command));
 
         positions.push(IconPosition {
             x: current_x,
@@ -140,19 +208,28 @@ pub fn calculate_hybrid_layout(
             index,
             label: app.name.clone(),
             icon_type: IconType::Pinned,
-            window_address: None,
+            window_address: matching_window.map(|w| w.address.clone()),
+            has_active_window: matching_window.is_some(),
         });
 
         current_x += icon_size + spacing;
     }
 
-    // Add separator space if we have both pinned apps and active windows
-    if !config.dock.pinned.apps.is_empty() && !active_windows.is_empty() {
+    // Filter out windows that match pinned apps
+    let unpinned_windows: Vec<_> = active_windows
+        .iter()
+        .filter(|window| {
+            !config.dock.pinned.apps.iter().any(|app| window_matches_app(window, &app.command))
+        })
+        .collect();
+
+    // Add separator space if we have both pinned apps and unpinned windows
+    if !config.dock.pinned.apps.is_empty() && !unpinned_windows.is_empty() {
         current_x += spacing * 2; // Extra space for visual separation
     }
 
-    // Add active windows
-    for (index, window) in active_windows.iter().enumerate() {
+    // Add unpinned active windows
+    for (index, window) in unpinned_windows.iter().enumerate() {
         if current_x + icon_size + padding > dock_width {
             break;
         }
@@ -166,6 +243,7 @@ pub fn calculate_hybrid_layout(
             label: window.display_name().to_string(),
             icon_type: IconType::Active,
             window_address: Some(window.address.clone()),
+            has_active_window: true,
         });
 
         current_x += icon_size + spacing;
@@ -253,6 +331,7 @@ mod tests {
             label: "Test".to_string(),
             icon_type: IconType::Pinned,
             window_address: None,
+            has_active_window: false,
         };
 
         assert!(point_in_icon(&icon, 10.0, 10.0)); // Top-left corner

@@ -66,7 +66,7 @@ pub struct DockApp {
     current_anim_height: u32,
     animating_to_visible: bool,
     active_windows: Arc<Mutex<Vec<Window>>>,
-    last_window_count: usize,
+    last_window_ids: Vec<String>,
     refresh_timer: Option<RegistrationToken>,
 }
 
@@ -188,7 +188,7 @@ impl DockApp {
             current_anim_height: if auto_hide { 1 } else { height },
             animating_to_visible: false,
             active_windows,
-            last_window_count: 0,
+            last_window_ids: Vec::new(),
             refresh_timer: None,
         };
 
@@ -265,17 +265,25 @@ impl DockApp {
 
             // Check if window list changed and trigger redraw
             if app.dock_visible {
-                let current_count = app.active_windows.lock().unwrap().len();
-                if current_count != app.last_window_count {
-                    app.last_window_count = current_count;
+                let active_windows = app.active_windows.lock().unwrap();
+                let current_ids: Vec<String> = active_windows.iter().map(|w| w.address.clone()).collect();
+
+                // Check if window IDs changed (not just count)
+                if current_ids != app.last_window_ids {
+                    println!("  [REDRAW] Window list changed!");
+                    println!("    Old IDs: {:?}", app.last_window_ids);
+                    println!("    New IDs: {:?}", current_ids);
+                    app.last_window_ids = current_ids;
 
                     // Recalculate layout with updated windows
-                    let active_windows: Vec<_> = app.active_windows.lock().unwrap().clone();
+                    let active_windows_clone = active_windows.clone();
+                    drop(active_windows); // Release lock before drawing
+
                     app.icon_positions = calculate_hybrid_layout(
                         &app.config,
                         app.width,
                         app.height,
-                        &active_windows,
+                        &active_windows_clone,
                     );
 
                     // Trigger redraw
@@ -356,9 +364,9 @@ impl DockApp {
 
             draw_rect(canvas, self.width, icon.x, icon.y, icon.width, icon.height, color);
 
-            // Add indicator for active/focused windows
-            if icon.icon_type == IconType::Active {
-                // Draw a small dot at the bottom to indicate it's an active window
+            // Add indicator for active windows (both active type and pinned with windows)
+            if icon.has_active_window {
+                // Draw a small dot at the bottom to indicate it's active
                 let dot_size = 4;
                 let dot_x = icon.x + (icon.width - dot_size) / 2;
                 let dot_y = icon.y + icon.height - dot_size - 2;
@@ -422,8 +430,18 @@ impl DockApp {
         if let Some(icon) = self.icon_positions.get(icon_index) {
             match icon.icon_type {
                 IconType::Pinned => {
-                    // Launch pinned application detached from dock
-                    if let Some(app) = self.config.dock.pinned.apps.get(icon.index) {
+                    // If this pinned app has an active window, focus it instead of launching
+                    if let Some(address) = &icon.window_address {
+                        println!("Focusing window for pinned app: {}", icon.label);
+
+                        if let Err(e) = std::process::Command::new("niri")
+                            .args(["msg", "action", "focus-window", "--id", address])
+                            .spawn()
+                        {
+                            eprintln!("Failed to focus window: {e}");
+                        }
+                    } else if let Some(app) = self.config.dock.pinned.apps.get(icon.index) {
+                        // No active window, launch the application
                         println!("Launching: {} ({})", app.name, app.command);
 
                         // Use setsid to create a new session and detach from dock
