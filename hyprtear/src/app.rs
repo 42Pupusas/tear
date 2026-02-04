@@ -1,5 +1,6 @@
 //! Main dock application logic.
 
+use calloop::{timer::Timer, EventLoop, LoopHandle, RegistrationToken};
 use hyprtear::layout::{calculate_layout, find_icon_at_point, IconPosition};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -23,6 +24,7 @@ use smithay_client_toolkit::{
 };
 use tear_config::Config;
 use tear_wayland::parse_hex_color;
+use std::time::Duration;
 use wayland_client::{
     globals::registry_queue_init,
     protocol::{wl_buffer, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
@@ -38,23 +40,41 @@ pub struct DockApp {
     shm_state: Shm,
     layer_shell: LayerShell,
     seat_state: SeatState,
+    loop_handle: LoopHandle<'static, Self>,
 
+    // Main dock surface (shown/hidden)
     layer_surface: Option<LayerSurface>,
     pool: Option<SlotPool>,
+
+    // Trigger zone surface (always visible at edge)
+    trigger_surface: Option<LayerSurface>,
+    trigger_pool: Option<SlotPool>,
+    trigger_configured: bool,
+
     width: u32,
     height: u32,
     configured: bool,
+    dock_visible: bool,
     icon_positions: Vec<IconPosition>,
     hovered_icon: Option<usize>,
     pointer_x: f64,
     pointer_y: f64,
+    hide_timer: Option<RegistrationToken>,
+    just_hidden: bool,
+    animation_timer: Option<RegistrationToken>,
+    current_anim_height: u32,
+    animating_to_visible: bool,
 }
 
 impl DockApp {
     /// Create a new dock application and run it.
     pub fn run(config: Config) -> Result<(), Box<dyn std::error::Error>> {
+        // Create calloop event loop
+        let mut event_loop: EventLoop<DockApp> = EventLoop::try_new()?;
+        let loop_handle = event_loop.handle();
+
         let conn = Connection::connect_to_env()?;
-        let (globals, mut event_queue) = registry_queue_init(&conn)?;
+        let (globals, event_queue) = registry_queue_init(&conn)?;
         let qh = event_queue.handle();
 
         let registry_state = RegistryState::new(&globals);
@@ -65,6 +85,7 @@ impl DockApp {
         let seat_state = SeatState::new(&globals, &qh);
 
         let height = config.dock.height;
+        let auto_hide = config.dock.auto_hide;
 
         let mut app = Self {
             config,
@@ -74,47 +95,107 @@ impl DockApp {
             shm_state,
             layer_shell,
             seat_state,
+            loop_handle: loop_handle.clone(),
             layer_surface: None,
             pool: None,
+            trigger_surface: None,
+            trigger_pool: None,
+            trigger_configured: false,
             width: 0,
             height,
             configured: false,
+            dock_visible: !auto_hide, // Start visible if auto_hide is false
             icon_positions: Vec::new(),
             hovered_icon: None,
             pointer_x: 0.0,
             pointer_y: 0.0,
+            hide_timer: None,
+            just_hidden: false,
+            animation_timer: None,
+            current_anim_height: if auto_hide { 1 } else { height },
+            animating_to_visible: false,
         };
 
-        // Create the surface
-        let surface = app.compositor_state.create_surface(&qh);
+        // Create trigger surface (thin strip at bottom edge)
+        if auto_hide {
+            let trigger_surf = app.compositor_state.create_surface(&qh);
+            let trigger_layer = app.layer_shell.create_layer_surface(
+                &qh,
+                trigger_surf,
+                Layer::Top, // Higher layer so it's always accessible
+                Some("hyprtear-trigger"),
+                None,
+            );
 
-        // Create layer surface
+            trigger_layer.set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            trigger_layer.set_exclusive_zone(0); // Don't reserve space
+            trigger_layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            trigger_layer.set_size(0, 2); // 2px tall trigger zone
+            trigger_layer.commit();
+
+            app.trigger_surface = Some(trigger_layer);
+            println!("✓ Trigger zone created (2px at bottom edge)");
+        }
+
+        // Create main dock surface
+        let surface = app.compositor_state.create_surface(&qh);
         let layer_surface = app.layer_shell.create_layer_surface(
             &qh,
             surface,
-            Layer::Bottom,
+            Layer::Top,
             Some("hyprtear"),
             None,
         );
 
         // Configure the layer surface
         layer_surface.set_anchor(Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        layer_surface.set_exclusive_zone(i32::try_from(height).unwrap_or(64));
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-        layer_surface.set_size(0, height);
-        layer_surface.commit();
 
+        if auto_hide {
+            // Start hidden (1px to avoid protocol error)
+            layer_surface.set_exclusive_zone(0);
+            layer_surface.set_size(0, 1);
+            println!("✓ Dock starting hidden (auto-hide enabled)");
+        } else {
+            // Start visible
+            layer_surface.set_exclusive_zone(i32::try_from(height).unwrap_or(64));
+            layer_surface.set_size(0, height);
+            println!("✓ Dock starting visible (auto-hide disabled)");
+        }
+
+        layer_surface.commit();
         app.layer_surface = Some(layer_surface);
 
-        println!("Dock surface created, waiting for configure...");
+        println!("Dock initialized, entering event loop...");
 
-        // Event loop
+        // Hybrid event loop: dispatch Wayland events then calloop
+        let mut event_queue = event_queue;
         loop {
-            event_queue.blocking_dispatch(&mut app)?;
+            // Dispatch pending Wayland events (non-blocking)
+            event_queue.dispatch_pending(&mut app)?;
 
+            // Draw trigger surface if configured and not yet drawn
+            if app.trigger_configured && app.trigger_pool.is_none() {
+                if let Err(e) = app.draw_trigger() {
+                    eprintln!("Error drawing trigger: {e}");
+                }
+            }
+
+            // Draw main dock if configured
             if app.configured {
                 app.draw()?;
                 app.configured = false;
+            }
+
+            // Flush Wayland requests
+            event_queue.flush()?;
+
+            // Dispatch calloop events (timers, etc.) - this will block for up to 50ms
+            event_loop.dispatch(Some(Duration::from_millis(50)), &mut app)?;
+
+            // Read new Wayland events from the socket (non-blocking)
+            if let Some(guard) = event_queue.prepare_read() {
+                guard.read().ok();
             }
         }
     }
@@ -185,6 +266,47 @@ impl DockApp {
         Ok(())
     }
 
+    /// Draw the trigger surface (invisible 2px strip).
+    fn draw_trigger(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(trigger_surface) = &self.trigger_surface else {
+            return Ok(());
+        };
+
+        let surface = trigger_surface.wl_surface();
+
+        // Create pool if needed (very small for 2px height)
+        if self.trigger_pool.is_none() {
+            let pool = SlotPool::new((self.width * 2 * 4) as usize, &self.shm_state)?;
+            self.trigger_pool = Some(pool);
+        }
+
+        let pool = self.trigger_pool.as_mut().unwrap();
+
+        let width_i32 = i32::try_from(self.width)?;
+
+        // Get a buffer (2px height)
+        let (buffer, canvas) = pool.create_buffer(
+            width_i32,
+            2,
+            i32::try_from(self.width * 4)?,
+            wl_shm::Format::Argb8888,
+        )?;
+
+        // Fill with fully transparent (invisible)
+        for pixel in canvas.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0, 0, 0, 0]);
+        }
+
+        // Attach buffer to surface
+        buffer.attach_to(surface)?;
+        surface.damage_buffer(0, 0, width_i32, 2);
+        surface.commit();
+
+        println!("✓ Trigger surface drawn (invisible 2px strip)");
+
+        Ok(())
+    }
+
     /// Handle a click on an icon.
     fn handle_icon_click(&self, index: usize) {
         if let Some(app) = self.config.dock.pinned.apps.get(index) {
@@ -197,6 +319,111 @@ impl DockApp {
             {
                 eprintln!("Failed to launch {}: {e}", app.command);
             }
+        }
+    }
+
+    /// Show the dock with animation.
+    fn show_dock(&mut self) {
+        if self.dock_visible || self.animating_to_visible {
+            return;
+        }
+
+        println!("✓ Starting show animation");
+        self.animating_to_visible = true;
+        self.start_animation();
+    }
+
+    /// Hide the dock with animation.
+    fn hide_dock(&mut self) {
+        if !self.dock_visible || !self.animating_to_visible {
+            return;
+        }
+
+        println!("✓ Starting hide animation");
+        self.animating_to_visible = false;
+        self.just_hidden = true;
+        self.start_animation();
+    }
+
+    /// Start the slide animation.
+    fn start_animation(&mut self) {
+        // Cancel existing animation timer if any
+        if let Some(token) = self.animation_timer.take() {
+            self.loop_handle.remove(token);
+        }
+
+        // Animation: ~200ms total, 60fps = ~16ms per frame
+        let timer = Timer::from_duration(Duration::from_millis(16));
+        if let Ok(token) = self.loop_handle.insert_source(timer, |_, _, app| {
+            app.animate_frame();
+            calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(16))
+        }) {
+            self.animation_timer = Some(token);
+        }
+    }
+
+    /// Advance one frame of the animation.
+    fn animate_frame(&mut self) {
+        let target_height = if self.animating_to_visible {
+            self.config.dock.height
+        } else {
+            1 // Hidden state
+        };
+
+        let step = self.config.dock.height / 12; // 12 frames (~200ms at 60fps)
+        let step = step.max(1);
+
+        // Move current height towards target
+        if self.current_anim_height < target_height {
+            self.current_anim_height = (self.current_anim_height + step).min(target_height);
+        } else if self.current_anim_height > target_height {
+            self.current_anim_height = self.current_anim_height.saturating_sub(step).max(target_height);
+        }
+
+        // Update the surface (always overlay, never reserve space)
+        if let Some(layer_surface) = &self.layer_surface {
+            layer_surface.set_exclusive_zone(0);
+            layer_surface.set_size(0, self.current_anim_height);
+            layer_surface.commit();
+        }
+
+        // Check if animation is complete
+        if self.current_anim_height == target_height {
+            // Stop animation
+            if let Some(token) = self.animation_timer.take() {
+                self.loop_handle.remove(token);
+            }
+
+            if self.animating_to_visible {
+                self.dock_visible = true;
+                self.icon_positions = calculate_layout(&self.config, self.width, self.height);
+                self.configured = true; // Trigger a draw
+                println!("✓ Dock fully shown");
+            } else {
+                self.dock_visible = false;
+                self.hovered_icon = None;
+                println!("✓ Dock fully hidden");
+            }
+        }
+    }
+
+    /// Start the hide timer.
+    fn start_hide_timer(&mut self) {
+        // Cancel existing timer if any
+        if let Some(token) = self.hide_timer.take() {
+            self.loop_handle.remove(token);
+        }
+
+        let delay = Duration::from_millis(self.config.dock.hide_delay_ms);
+
+        let timer = Timer::from_duration(delay);
+        if let Ok(token) = self.loop_handle.insert_source(timer, |_, _, app| {
+            println!("✓ Hide timer fired");
+            app.hide_dock();
+            calloop::timer::TimeoutAction::Drop
+        }) {
+            self.hide_timer = Some(token);
+            println!("  Hide timer started ({} ms)", self.config.dock.hide_delay_ms);
         }
     }
 
@@ -352,19 +579,34 @@ impl LayerShellHandler for DockApp {
         &mut self,
         _conn: &Connection,
         _qh: &QueueHandle<Self>,
-        _layer: &LayerSurface,
+        layer: &LayerSurface,
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
-        self.width = configure.new_size.0;
-        self.height = configure.new_size.1.max(self.config.dock.height);
-        self.configured = true;
+        // Check if this is the trigger surface
+        let is_trigger = self.trigger_surface.as_ref()
+            .map_or(false, |t| t == layer);
 
-        // Recalculate icon layout
-        self.icon_positions = calculate_layout(&self.config, self.width, self.height);
+        if is_trigger {
+            // Trigger surface configured
+            self.trigger_configured = true;
+            println!("✓ Trigger surface configured: {}x{}", configure.new_size.0, configure.new_size.1);
+        } else {
+            // Main dock surface configured
+            self.width = configure.new_size.0;
+            self.height = configure.new_size.1.max(self.config.dock.height);
 
-        println!("✓ Configured: {}x{}", self.width, self.height);
-        println!("  {} icons positioned", self.icon_positions.len());
+            // Only trigger redraw if dock is visible
+            if self.dock_visible {
+                self.configured = true;
+
+                // Recalculate icon layout
+                self.icon_positions = calculate_layout(&self.config, self.width, self.height);
+
+                println!("✓ Configured: {}x{}", self.width, self.height);
+                println!("  {} icons positioned", self.icon_positions.len());
+            }
+        }
     }
 }
 
@@ -423,29 +665,60 @@ impl PointerHandler for DockApp {
         let mut needs_redraw = false;
 
         for event in events {
+            // Check if this is the trigger surface
+            let is_trigger = self.trigger_surface.as_ref()
+                .map_or(false, |t| &event.surface == t.wl_surface());
+
             match event.kind {
                 Enter { .. } => {
-                    println!("Pointer entered dock");
+                    if is_trigger {
+                        // Only show if we've left the trigger zone since last hide
+                        if !self.just_hidden {
+                            println!("✓ Pointer hit trigger zone - showing dock");
+                            self.show_dock();
+                        } else {
+                            println!("  Ignoring trigger (waiting for pointer to leave first)");
+                        }
+                    } else {
+                        println!("Pointer entered main dock");
+                        // Cancel hide timer if entering main dock
+                        if let Some(token) = self.hide_timer.take() {
+                            self.loop_handle.remove(token);
+                            println!("  Hide timer cancelled");
+                        }
+                    }
                 }
                 Leave { .. } => {
-                    println!("Pointer left dock");
+                    if is_trigger {
+                        // Clear the just_hidden flag when leaving trigger zone
+                        if self.just_hidden {
+                            self.just_hidden = false;
+                            println!("  Pointer left trigger zone (ready to show again)");
+                        }
+                    } else if self.config.dock.auto_hide && self.dock_visible {
+                        println!("Pointer left dock - starting hide timer");
+                        self.start_hide_timer();
+                    }
+
                     if self.hovered_icon.is_some() {
                         self.hovered_icon = None;
                         needs_redraw = true;
                     }
                 }
                 Motion { .. } => {
-                    self.pointer_x = event.position.0;
-                    self.pointer_y = event.position.1;
+                    if !is_trigger {
+                        self.pointer_x = event.position.0;
+                        self.pointer_y = event.position.1;
 
-                    let new_hover = find_icon_at_point(&self.icon_positions, self.pointer_x, self.pointer_y);
-                    if new_hover != self.hovered_icon {
-                        self.hovered_icon = new_hover;
-                        needs_redraw = true;
+                        let new_hover = find_icon_at_point(&self.icon_positions, self.pointer_x, self.pointer_y);
+                        if new_hover != self.hovered_icon {
+                            self.hovered_icon = new_hover;
+                            needs_redraw = true;
+                        }
                     }
                 }
                 Press { button, .. } => {
-                    if button == 272 {
+                    if !is_trigger && button == 272 {
                         // Left mouse button (BTN_LEFT)
                         if let Some(index) = self.hovered_icon {
                             self.handle_icon_click(index);
@@ -457,7 +730,7 @@ impl PointerHandler for DockApp {
             }
         }
 
-        if needs_redraw {
+        if needs_redraw && self.dock_visible {
             if let Err(e) = self.draw() {
                 eprintln!("Error drawing: {e}");
             }
