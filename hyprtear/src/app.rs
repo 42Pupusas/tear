@@ -187,13 +187,13 @@ impl DockApp {
                 app.configured = false;
             }
 
-            // Flush Wayland requests
+            // Flush Wayland requests to compositor
             event_queue.flush()?;
 
-            // Dispatch calloop events (timers, etc.) - this will block for up to 50ms
-            event_loop.dispatch(Some(Duration::from_millis(50)), &mut app)?;
+            // Dispatch calloop events with minimal timeout for responsiveness
+            event_loop.dispatch(Some(Duration::from_millis(1)), &mut app)?;
 
-            // Read new Wayland events from the socket (non-blocking)
+            // Read new Wayland events from socket
             if let Some(guard) = event_queue.prepare_read() {
                 guard.read().ok();
             }
