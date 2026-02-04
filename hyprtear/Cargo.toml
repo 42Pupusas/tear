@@ -13,4 +13,9 @@ tear-config = { path = "../tear-config" }
 tear-wayland = { path = "../tear-wayland" }
 tear-hyprland = { path = "../tear-hyprland" }
 calloop.workspace = true
-memmap2 = "0.9"
+memmap2.workspace = true
+dirs = "5.0"
+
+[[bin]]
+name = "hyprtear"
+path = "src/main.rs"
