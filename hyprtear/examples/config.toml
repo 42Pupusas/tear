@@ -1,0 +1,27 @@
+# Example configuration for hyprtear dock
+
+[dock]
+position = "bottom"        # top, bottom, left, right
+layer = "bottom"          # background, bottom, top, overlay
+height = 64               # pixels
+auto_hide = true
+hide_delay_ms = 2000      # milliseconds
+
+[dock.style]
+background = "#1e1e2eff"  # RGBA hex color
+icon_size = 48
+padding = 8
+spacing = 4
+hover_brightness = 1.2
+click_flash_duration_ms = 100
+
+[dock.pinned]
+apps = [
+    { name = "Firefox", command = "firefox", icon = "firefox" },
+    { name = "Terminal", command = "kitty", icon = "kitty" },
+    { name = "VS Code", command = "code", icon = "code" },
+]
+
+[hyprland]
+show_active_windows = true
+current_workspace_only = false

@@ -3,8 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 /// Main configuration for the tear dock.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Config {
+    #[serde(default)]
     pub dock: DockConfig,
     #[serde(default)]
     pub hyprland: HyprlandConfig,
@@ -23,7 +24,7 @@ pub struct DockConfig {
 }
 
 /// Pinned applications configuration.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct PinnedAppsConfig {
     pub apps: Vec<PinnedApp>,
 }
@@ -49,7 +50,7 @@ pub struct StyleConfig {
 }
 
 /// Dock position on screen.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Position {
     Top,
@@ -59,7 +60,7 @@ pub enum Position {
 }
 
 /// Layer shell layer.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Layer {
     Background,
@@ -86,6 +87,34 @@ impl Default for HyprlandConfig {
     }
 }
 
-fn default_true() -> bool {
+const fn default_true() -> bool {
     true
+}
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        Self {
+            position: Position::Bottom,
+            layer: Layer::Bottom,
+            height: 64,
+            auto_hide: true,
+            hide_delay_ms: 2000,
+            style: StyleConfig::default(),
+            pinned: PinnedAppsConfig::default(),
+        }
+    }
+}
+
+
+impl Default for StyleConfig {
+    fn default() -> Self {
+        Self {
+            background: "#1e1e2eff".to_string(),
+            icon_size: 48,
+            padding: 8,
+            spacing: 4,
+            hover_brightness: 1.2,
+            click_flash_duration_ms: 100,
+        }
+    }
 }
