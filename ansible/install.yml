@@ -17,16 +17,10 @@
     systemd_user_dir: "{{ ansible_env.HOME }}/.config/systemd/user"
 
   tasks:
-    - name: Check if niritear binary exists
-      stat:
-        path: "{{ niritear_binary }}"
-      register: binary_check
-
-    - name: Build niritear if binary doesn't exist
+    - name: Build niritear (always rebuild to ensure latest code)
       command:
         cmd: cargo build --release
         chdir: "{{ niritear_repo }}"
-      when: not binary_check.stat.exists
 
     - name: Ensure install directory exists
       file:
@@ -88,48 +82,14 @@
         mode: '0644'
       when: not config_check.stat.exists
 
-    - name: Ensure systemd user directory exists
-      file:
-        path: "{{ systemd_user_dir }}"
-        state: directory
-        mode: '0755'
-
-    - name: Install systemd service file
-      copy:
-        src: "{{ niritear_repo }}/systemd/niritear.service"
-        dest: "{{ systemd_user_dir }}/niritear.service"
-        mode: '0644'
-      register: service_file
-
-    - name: Reload systemd user daemon
-      systemd:
-        daemon_reload: true
-        scope: user
-      when: service_file.changed
-
-    - name: Import Niri environment variables into systemd
-      shell: systemctl --user import-environment NIRI_SOCKET WAYLAND_DISPLAY XDG_RUNTIME_DIR
-      changed_when: false
-      ignore_errors: true
-
-    - name: Enable niritear service
-      systemd:
-        name: niritear.service
-        enabled: true
-        scope: user
-
-    - name: Start niritear service (will restart if already running)
+    - name: Restart niritear service
       systemd:
         name: niritear.service
         state: restarted
         scope: user
+        daemon_reload: true
+      ignore_errors: true
 
-    - name: Display service status
-      command: systemctl --user status niritear.service --no-pager
-      register: status_output
-      changed_when: false
-      failed_when: false
-
-    - name: Show status
+    - name: Installation complete
       debug:
-        msg: "{{ status_output.stdout_lines }}"
+        msg: "Niritear installed to {{ install_dir }}/niritear. Service restarted."

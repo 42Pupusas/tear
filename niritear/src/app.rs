@@ -96,39 +96,66 @@ pub struct DockApp {
 impl DockApp {
     /// Run Niri IPC listener in background thread.
     fn run_niri_ipc(windows: &Arc<Mutex<Vec<Window>>>) -> Result<(), DockError> {
-        use tear_niri::ipc::{get_windows, EventStream};
-        use tear_niri::NiriEvent;
+        use niri_ipc::socket::Socket;
+        use niri_ipc::{Event, Request, Response};
+
+        // Connect to Niri IPC
+        let mut socket = Socket::connect()
+            .map_err(|e| DockError::Other(format!("Failed to connect to Niri IPC: {e}")))?;
 
         // Fetch initial window list
-        match get_windows() {
-            Ok(initial_windows) => {
-                let mut windows_lock = windows.lock().unwrap();
-                *windows_lock = initial_windows.iter().map(Window::from_niri).collect();
-                let count = windows_lock.len();
-                drop(windows_lock);
-                info!("✓ Loaded {count} initial windows");
-            }
+        match socket.send(Request::Windows) {
+            Ok(reply) => match reply {
+                Ok(Response::Windows(initial_windows)) => {
+                    let mut windows_lock = windows.lock().unwrap();
+                    *windows_lock = initial_windows.iter().map(Window::from_niri).collect();
+                    let count = windows_lock.len();
+                    drop(windows_lock);
+                    info!("✓ Loaded {count} initial windows");
+                }
+                Ok(_) => {
+                    error!("Unexpected response type from Niri when requesting windows");
+                }
+                Err(msg) => {
+                    error!("Niri returned error getting windows: {msg}");
+                }
+            },
             Err(e) => {
                 error!("Failed to get initial windows: {e}");
             }
         }
 
         // Start listening for events
-        let mut stream = EventStream::connect()?;
+        if let Err(e) = socket.send(Request::EventStream) {
+            return Err(DockError::Other(format!(
+                "Failed to request event stream: {e}"
+            )));
+        }
+
+        let mut event_reader = socket.read_events();
         info!("✓ Connected to Niri event stream");
 
-        for event in stream.events() {
-            let event = event?;
+        loop {
+            let event = match event_reader() {
+                Ok(event) => event,
+                Err(e) => {
+                    // Log deserialization errors (e.g., unknown event types from newer Niri versions)
+                    // but don't stop the event stream
+                    debug!("Skipping unrecognized event: {e}");
+                    continue;
+                }
+            };
+
             let mut windows_lock = windows.lock().unwrap();
 
             match event {
-                NiriEvent::WindowsChanged {
+                Event::WindowsChanged {
                     windows: new_windows,
                 } => {
                     *windows_lock = new_windows.iter().map(Window::from_niri).collect();
                     debug!("  Windows changed: {} total", windows_lock.len());
                 }
-                NiriEvent::WindowOpenedOrChanged { window } => {
+                Event::WindowOpenedOrChanged { window } => {
                     // Update or add window
                     if let Some(existing) = windows_lock
                         .iter_mut()
@@ -147,7 +174,7 @@ impl DockApp {
                         );
                     }
                 }
-                NiriEvent::WindowClosed { id } => {
+                Event::WindowClosed { id } => {
                     let before_count = windows_lock.len();
                     windows_lock.retain(|w| w.address != id.to_string());
                     if windows_lock.len() < before_count {
@@ -157,8 +184,6 @@ impl DockApp {
                 _ => {}
             }
         }
-
-        Ok(())
     }
 
     /// Create a new dock application and run it.
@@ -814,7 +839,11 @@ fn draw_rect(
 }
 
 /// Draw a filled circle in the canvas.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
 fn draw_circle(
     canvas: &mut [u8],
     canvas_width: u32,

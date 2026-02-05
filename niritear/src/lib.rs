@@ -45,9 +45,6 @@ pub enum DockError {
     #[error("{0}")]
     Other(String),
 
-    #[error("Niri IPC error: {0}")]
-    NiriIpc(#[from] tear_niri::ipc::IpcError),
-
     #[error("Configuration error: {0}")]
     Config(String),
 

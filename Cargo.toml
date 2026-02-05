@@ -3,7 +3,6 @@ members = [
     "niritear",
     "tear-config",
     "tear-wayland",
-    "tear-niri",
 ]
 resolver = "2"
 
@@ -20,6 +19,7 @@ toml = "0.8"
 calloop = "0.13"
 thiserror = "2.0"
 memmap2 = "0.9"
+niri-ipc = "25.11"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -18,7 +18,7 @@ pub struct Window {
 impl Window {
     /// Create from Niri window.
     #[must_use]
-    pub fn from_niri(w: &tear_niri::Window) -> Self {
+    pub fn from_niri(w: &niri_ipc::Window) -> Self {
         Self {
             address: w.id.to_string(),
             class: w.app_id.clone().unwrap_or_default(),

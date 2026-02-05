@@ -11,7 +11,7 @@ workspace = true
 [dependencies]
 tear-config = { path = "../tear-config" }
 tear-wayland = { path = "../tear-wayland" }
-tear-niri = { path = "../tear-niri" }
+niri-ipc.workspace = true
 smithay-client-toolkit = "0.19"
 wayland-client = "0.31"
 calloop.workspace = true
